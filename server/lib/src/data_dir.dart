@@ -47,6 +47,23 @@ class DataDir {
     }
   }
 
+  /// Makes the database owner-only before SQLite opens it, so the library
+  /// stays private in a directory that already existed (and kept its own
+  /// mode). SQLite gives the WAL and shared-memory files the database's
+  /// mode; ones left from before are restricted here too.
+  void restrictDatabase() {
+    final database = File(databasePath);
+    // An empty file is an empty database to SQLite.
+    if (!database.existsSync()) database.createSync();
+    for (final path in [
+      databasePath,
+      '$databasePath-wal',
+      '$databasePath-shm',
+    ]) {
+      if (File(path).existsSync()) restrict(path);
+    }
+  }
+
   /// The server's identity, made on first start. Losing or replacing it
   /// means every device pairs again.
   Future<ServerIdentity> identity() async {

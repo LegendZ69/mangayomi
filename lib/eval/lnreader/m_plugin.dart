@@ -1,3 +1,10 @@
+/// [value] as a whole number, or null. "NaN" and "Infinity" parse as numbers
+/// but have no integer, and toInt() on them throws.
+int? _finiteInt(Object? value) {
+  final number = num.tryParse(value?.toString() ?? '');
+  return number != null && number.isFinite ? number.toInt() : null;
+}
+
 class ChapterItem {
   String name;
   String path;
@@ -15,16 +22,16 @@ class ChapterItem {
     this.scanlator,
   });
 
+  // Plugins are not typed at run time: a release time given as a number, a
+  // chapter number as text or a page as a number failed the whole novel. A
+  // missing path is still an error, not the text "null".
   factory ChapterItem.fromJson(Map<String, dynamic> json) {
     return ChapterItem(
-      name: json['name'],
-      path: json['path'],
-      releaseTime: json['releaseTime'],
-      chapterNumber: json['chapterNumber'] != null
-          ? (json['chapterNumber'] as num?)?.toInt() ??
-                int.tryParse(json['chapterNumber'].toString())
-          : null,
-      page: json['page'],
+      name: json['name']?.toString() ?? '',
+      path: (json['path'] as Object).toString(),
+      releaseTime: json['releaseTime']?.toString(),
+      chapterNumber: _finiteInt(json['chapterNumber']),
+      page: json['page']?.toString(),
       scanlator: json['scanlator'] is List
           ? (json['scanlator'] as List).join(', ')
           : json['scanlator']?.toString(),
@@ -50,11 +57,13 @@ class NovelItem {
 
   NovelItem({required this.name, required this.path, this.cover});
 
+  // A listing item without a name is still shown rather than failing the
+  // whole listing.
   factory NovelItem.fromJson(Map<String, dynamic> json) {
     return NovelItem(
-      name: json['name'],
-      path: json['path'],
-      cover: json['cover'],
+      name: json['name']?.toString() ?? '',
+      path: (json['path'] as Object).toString(),
+      cover: json['cover']?.toString(),
     );
   }
 
@@ -100,17 +109,17 @@ class SourceNovel extends NovelItem {
       );
     }
     return SourceNovel(
-      name: json['name'] ?? '',
-      path: json['path'],
-      cover: json['cover'],
-      genres: json['genres'],
-      summary: json['summary'],
-      author: json['author'],
-      artist: json['artist'],
-      status: json['status'],
-      rating: json['rating'] is double
-          ? json['rating']
-          : json['rating']?.toDouble(),
+      name: json['name']?.toString() ?? '',
+      path: (json['path'] as Object).toString(),
+      cover: json['cover']?.toString(),
+      genres: json['genres'] is List
+          ? (json['genres'] as List).join(',')
+          : json['genres']?.toString(),
+      summary: json['summary']?.toString(),
+      author: json['author']?.toString(),
+      artist: json['artist']?.toString(),
+      status: json['status']?.toString(),
+      rating: double.tryParse(json['rating']?.toString() ?? ''),
       chapters: (json['chapters'] as List<dynamic>?)
           ?.map((item) => ChapterItem.fromJson(item))
           .toList(),

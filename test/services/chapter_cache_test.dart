@@ -144,5 +144,70 @@ void main() {
       // After trimming to 1 byte, both or at least chapter1 was evicted
       expect(await cache.getPageListFromCache(chapter1), isNull);
     });
+
+    // The cap allows tens of thousands of small entries, and every write
+    // trims: a synchronous scan of them all blocked the UI on each chapter
+    // opened, and a batch download rescanned once per chapter.
+    test('writes trim without blocking, and a batch shares one scan', () async {
+      final directory = _CountingDirectory(tempDir);
+      cache.customCacheDir = directory;
+      final pages = [PageUrl('https://example.com/1.jpg')];
+
+      await Future.wait([
+        for (var i = 0; i < 10; i++)
+          cache.putPageListToCache(
+            Chapter(name: 'Ch $i', mangaId: i, url: '/c$i'),
+            pages,
+          ),
+      ]);
+
+      expect(directory.syncLists, 0);
+      expect(directory.lists, lessThan(10));
+      expect(directory.lists, greaterThan(0));
+      for (var i = 0; i < 10; i++) {
+        expect(
+          await cache.getPageListFromCache(
+            Chapter(name: 'Ch $i', mangaId: i, url: '/c$i'),
+          ),
+          isNotNull,
+        );
+      }
+    });
   });
+}
+
+/// Counts how often the cache directory is listed.
+class _CountingDirectory implements Directory {
+  _CountingDirectory(this._inner);
+
+  final Directory _inner;
+  int lists = 0;
+  int syncLists = 0;
+
+  @override
+  String get path => _inner.path;
+
+  @override
+  Future<bool> exists() => _inner.exists();
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) {
+    lists++;
+    return _inner.list(recursive: recursive, followLinks: followLinks);
+  }
+
+  @override
+  List<FileSystemEntity> listSync({
+    bool recursive = false,
+    bool followLinks = true,
+  }) {
+    syncLists++;
+    return _inner.listSync(recursive: recursive, followLinks: followLinks);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

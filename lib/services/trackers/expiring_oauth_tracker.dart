@@ -51,19 +51,26 @@ mixin ExpiringOAuthTracker {
       return oAuth.accessToken!;
     }
     widgetRef.read(tracksProvider(syncId: syncId).notifier).setRefreshing(true);
-    final refreshed = await refreshOAuth(oAuth);
-    if (refreshed == null) {
-      widgetRef.read(tracksProvider(syncId: syncId).notifier).logout();
-      botToast(
-        localizedMessage((l10n) => l10n.tracker_token_expired(trackerName)),
-      );
-      throw Exception("Token expired");
+    // Cleared whatever happens: a refresh that threw (offline, a timeout)
+    // left the flag set, and every later call then got the expired token
+    // and the tracker library showed the account as signed out, until the
+    // app was restarted. After a logout there is nothing left to clear.
+    try {
+      final refreshed = await refreshOAuth(oAuth);
+      if (refreshed == null) {
+        widgetRef.read(tracksProvider(syncId: syncId).notifier).logout();
+        botToast(
+          localizedMessage((l10n) => l10n.tracker_token_expired(trackerName)),
+        );
+        throw Exception("Token expired");
+      }
+      await saveRefreshedOAuth(refreshed);
+      await Future.delayed(Duration(seconds: 3));
+      return refreshed.accessToken!;
+    } finally {
+      widgetRef
+          .read(tracksProvider(syncId: syncId).notifier)
+          .setRefreshing(false);
     }
-    await saveRefreshedOAuth(refreshed);
-    await Future.delayed(Duration(seconds: 3));
-    widgetRef
-        .read(tracksProvider(syncId: syncId).notifier)
-        .setRefreshing(false);
-    return refreshed.accessToken!;
   }
 }

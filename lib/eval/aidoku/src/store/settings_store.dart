@@ -9,6 +9,34 @@ class SettingsStore {
 
   final Map<String, Object?> _storage = {};
 
+  /// The last value on its way to the engine for each key, which [flush]
+  /// waits for. A key's values go one after the other: each call runs on a
+  /// bridge worker of its own, so a saved value could otherwise land before
+  /// the default it replaces.
+  final Map<String, Future<void>> _pending = {};
+
+  void _send(String key, int valueType, String value) {
+    late final Future<void> sent;
+    sent = (_pending[key] ?? Future<void>.value())
+        .then(
+          (_) => rust.setAidokuDefaultSetting(
+            key: key,
+            valueType: valueType,
+            value: value,
+          ),
+        )
+        .catchError((_) {})
+        .whenComplete(() {
+          if (identical(_pending[key], sent)) _pending.remove(key);
+        });
+    _pending[key] = sent;
+  }
+
+  /// Waits until the engine has every value set so far. Each one goes over
+  /// the bridge on a worker of its own, so a source call made right after
+  /// [setValue] could otherwise still read the old value.
+  Future<void> flush() => Future.wait(List.of(_pending.values));
+
   Object? object(String key) {
     final value = _storage[key];
     AidokuLogger.debug('SettingsStore', 'object: key="$key" -> $value');
@@ -20,38 +48,22 @@ class SettingsStore {
       _storage.remove(key);
       AidokuLogger.debug('SettingsStore', 'setValue: removed key="$key"');
       try {
-        rust.setAidokuDefaultSetting(key: key, valueType: 0, value: '');
+        _send(key, 0, '');
       } catch (_) {}
     } else {
       _storage[key] = value;
       AidokuLogger.debug('SettingsStore', 'setValue: key="$key" = $value');
       try {
         if (value is bool) {
-          rust.setAidokuDefaultSetting(
-            key: key,
-            valueType: 1,
-            value: value.toString(),
-          );
+          _send(key, 1, value.toString());
         } else if (value is int) {
-          rust.setAidokuDefaultSetting(
-            key: key,
-            valueType: 2,
-            value: value.toString(),
-          );
+          _send(key, 2, value.toString());
         } else if (value is double) {
-          rust.setAidokuDefaultSetting(
-            key: key,
-            valueType: 3,
-            value: value.toString(),
-          );
+          _send(key, 3, value.toString());
         } else if (value is String) {
-          rust.setAidokuDefaultSetting(key: key, valueType: 4, value: value);
+          _send(key, 4, value);
         } else if (value is List) {
-          rust.setAidokuDefaultSetting(
-            key: key,
-            valueType: 5,
-            value: value.toString(),
-          );
+          _send(key, 5, value.toString());
         }
       } catch (_) {}
     }

@@ -32,28 +32,13 @@ Future<void> fetchItemSourcesList(
       );
       return;
     }
-    if (existingSource != null &&
-        (existingSource.sourceCodeUrl ?? '').isNotEmpty) {
-      // Direct install: download the extension binary directly and configure it.
-      // Avoids fetching and parsing all remote repository indexes!
-      await updateSource(
-        existingSource,
-        androidProxyServer,
-        existingSource.repo,
-        itemType,
-      );
-      return;
-    }
-    // Not known here yet: the first repository that lists it.
-    for (final repo in repos) {
-      final listing = (await fetchRepoSources(
-        repo: repo,
-        itemType: itemType,
-      )).where((s) => s.id == id).firstOrNull;
-      if (listing == null || (listing.sourceCodeUrl ?? '').isEmpty) continue;
-      await updateSource(listing, androidProxyServer, repo, itemType);
-      return;
-    }
+    await installExtensionFromRepos(
+      id: id,
+      existingSource: existingSource,
+      repos: repos,
+      androidProxyServer: androidProxyServer,
+      itemType: itemType,
+    );
     return;
   }
 
@@ -64,7 +49,14 @@ Future<void> fetchItemSourcesList(
   for (final repo in repos) {
     try {
       final listed = await fetchRepoSources(repo: repo, itemType: itemType);
-      await recordRepoSources(listed, repo, itemType);
+      await recordRepoSources(
+        listed,
+        repo,
+        itemType,
+        configuredRepos: repos,
+      );
+      // Only reached when the index was read: fetchRepoSources throws for
+      // one that could not be, whose pending updates must then stay.
       readRepos.add(repo.jsonUrl!);
       for (final source in listed) {
         if (source.id == null) continue;

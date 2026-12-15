@@ -160,7 +160,15 @@ class VideoFiltersState extends _$VideoFiltersState {
   Map<VideoFilter, int> build() =>
       videoFiltersFrom(settingsRepository.current.playerVideoFilters);
 
-  void set(VideoFilter filter, int value) => _save({...state, filter: value});
+  /// Kept for the next episodes unless [persist] is false: a slider's
+  /// steps only show, its last one is written.
+  void set(VideoFilter filter, int value, {bool persist = true}) {
+    if (persist) {
+      _save({...state, filter: value});
+    } else {
+      state = {...state, filter: value};
+    }
+  }
 
   void reset() => _save({for (final filter in VideoFilter.values) filter: 0});
 

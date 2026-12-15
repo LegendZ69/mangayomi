@@ -146,7 +146,9 @@ bool _isImageFile(String path) {
 
 /// Compares archive paths in the order a person expects numbered pages to
 /// appear. This keeps unpadded names such as `2.webp` before `10.webp`.
-@visibleForTesting
+///
+/// Also the order the local folder scanner takes a cover in, so that a
+/// cover is the page the reader opens on.
 int compareArchiveReaderPaths(String left, String right) {
   final leftLower = left.toLowerCase();
   final rightLower = right.toLowerCase();
@@ -242,25 +244,23 @@ Future<LocalArchive> _extractArchive(String path) async {
     }
 
     final extensionType = _getArchiveType(path);
-    if (extensionType == LocalExtensionType.cbr ||
-        extensionType == LocalExtensionType.rar) {
+    final container = await _containerType(path, extensionType);
+    if (_isRar(container)) {
       final rarData = await extractRarArchive(archivePath: path);
+      final images = rarPagesInReaderOrder(rarData.images);
+      if (images.isEmpty) {
+        throw Exception('No images found in archive: $path');
+      }
       return LocalArchive()
         ..path = path
         ..extensionType = extensionType
         ..name = rarData.name
         ..coverImage = rarData.coverImage
-        ..images = rarData.images
-            .map(
-              (img) => LocalImage()
-                ..name = img.name
-                ..image = img.image,
-            )
-            .toList();
+        ..images = images;
     }
 
     // Handle archive file (CBZ/ZIP/CBT/TAR)
-    return await compute(_extractFromArchiveFile, path);
+    return await compute(_extractFromArchiveFile, (path, container));
   } catch (e) {
     if (kDebugMode) {
       debugPrint('Error extracting archive from $path: $e');
@@ -305,8 +305,30 @@ Future<LocalArchive> _extractFromImageFolder(String path) async {
     ..coverImage = imageFiles.first.readAsBytesSync();
 }
 
+/// The pages of a RAR archive in reader order.
+///
+/// The Rust reader sorts by plain string order (1, 10, 2) and keeps macOS
+/// `._` resource forks as pages, so its list drops hidden files and takes the
+/// same natural sort as every other archive. Only hidden files: the Rust
+/// reader already kept images, and a wider set (.bmp, .heic) than
+/// [_isImageFile], so a page that showed before still shows.
+@visibleForTesting
+List<LocalImage> rarPagesInReaderOrder(List<LocalRarImage> images) {
+  final pages = images.where((img) => !_isHiddenSystemFile(img.name)).toList()
+    ..sort((a, b) => compareArchiveReaderPaths(a.name, b.name));
+  return [
+    for (final img in pages)
+      LocalImage()
+        ..name = p.basename(img.name)
+        ..image = img.image,
+  ];
+}
+
 /// Extract images from an archive file
-LocalArchive _extractFromArchiveFile(String path) {
+LocalArchive _extractFromArchiveFile(
+  (String, LocalExtensionType) archiveAndContainer,
+) {
+  final (path, container) = archiveAndContainer;
   final extensionType = _getArchiveType(path);
   final localArchive = LocalArchive()
     ..path = path
@@ -318,7 +340,7 @@ LocalArchive _extractFromArchiveFile(String path) {
 
   try {
     inputStream = InputFileStream(path);
-    final archive = _decodeArchive(inputStream, extensionType);
+    final archive = _decodeArchive(inputStream, container);
 
     final imageFiles =
         archive.files
@@ -366,14 +388,14 @@ Future<(String, LocalExtensionType, Uint8List, String)> _extractArchiveMetadata(
     }
 
     final extensionType = _getArchiveType(path);
-    if (extensionType == LocalExtensionType.cbr ||
-        extensionType == LocalExtensionType.rar) {
+    final container = await _containerType(path, extensionType);
+    if (_isRar(container)) {
       final rarMeta = await extractRarMetadata(archivePath: path);
       return (rarMeta.name, extensionType, rarMeta.coverImage, path);
     }
 
     // Handle archive file
-    return await compute(_extractMetadataFromArchiveFile, path);
+    return await compute(_extractMetadataFromArchiveFile, (path, container));
   } catch (e) {
     if (kDebugMode) {
       debugPrint('Error extracting metadata from $path: $e');
@@ -404,8 +426,9 @@ _extractMetadataFromImageFolder(String path) async {
 
 /// Extract metadata from archive file
 (String, LocalExtensionType, Uint8List, String) _extractMetadataFromArchiveFile(
-  String path,
+  (String, LocalExtensionType) archiveAndContainer,
 ) {
+  final (path, container) = archiveAndContainer;
   final extensionType = _getArchiveType(path);
   final name = p.basenameWithoutExtension(path);
 
@@ -413,7 +436,7 @@ _extractMetadataFromImageFolder(String path) async {
 
   try {
     inputStream = InputFileStream(path);
-    final archive = _decodeArchive(inputStream, extensionType);
+    final archive = _decodeArchive(inputStream, container);
 
     // Look for cover image first
     final coverFile = archive.files.firstWhere(
@@ -457,6 +480,56 @@ Archive _decodeArchive(InputFileStream stream, LocalExtensionType type) {
     case LocalExtensionType.folder:
       return ZipDecoder().decodeStream(stream);
   }
+}
+
+bool _isRar(LocalExtensionType type) =>
+    type == LocalExtensionType.cbr || type == LocalExtensionType.rar;
+
+/// What [path] really is, read from its first bytes: rar, zip or tar.
+///
+/// Comic archives are often misnamed, many a .cbr being a ZIP and the odd
+/// .cbz a RAR, and any comic reader opens them anyway. The extension only
+/// decides when the signature is unknown, such as an old tar without the
+/// ustar magic.
+Future<LocalExtensionType> _containerType(
+  String path,
+  LocalExtensionType extensionType,
+) async {
+  final List<int> header;
+  try {
+    final file = await File(path).open();
+    try {
+      header = await file.read(262);
+    } finally {
+      await file.close();
+    }
+  } catch (_) {
+    return extensionType;
+  }
+  bool startsWith(List<int> magic, [int offset = 0]) {
+    if (header.length < offset + magic.length) return false;
+    for (var i = 0; i < magic.length; i++) {
+      if (header[offset + i] != magic[i]) return false;
+    }
+    return true;
+  }
+
+  // 'Rar!\x1A\x07', shared by RAR 4 and RAR 5.
+  if (startsWith(const [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07])) {
+    return LocalExtensionType.rar;
+  }
+  // 'PK' then a local file header, an empty archive's end record, or a
+  // spanned archive's marker.
+  if (startsWith(const [0x50, 0x4B, 0x03, 0x04]) ||
+      startsWith(const [0x50, 0x4B, 0x05, 0x06]) ||
+      startsWith(const [0x50, 0x4B, 0x07, 0x08])) {
+    return LocalExtensionType.zip;
+  }
+  // 'ustar' in the first tar header.
+  if (startsWith(const [0x75, 0x73, 0x74, 0x61, 0x72], 257)) {
+    return LocalExtensionType.tar;
+  }
+  return extensionType;
 }
 
 /// Get archive type from file extension

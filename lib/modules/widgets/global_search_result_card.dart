@@ -118,12 +118,23 @@ class _GlobalSearchResultCardState extends ConsumerState<GlobalSearchResultCard>
                         children: [
                           Builder(
                             builder: (context) {
+                              // Sized, cropped and rounded like the network
+                              // cover, so a custom cover of any shape keeps the
+                              // card, and the veil over it, at 110 by 150.
                               if (hasData &&
                                   snapshot.data!.first.customCoverImage !=
                                       null) {
-                                return Image.memory(
-                                  snapshot.data!.first.customCoverImage
-                                      as Uint8List,
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(
+                                    ShioriShape.cover,
+                                  ),
+                                  child: Image.memory(
+                                    snapshot.data!.first.customCoverImage
+                                        as Uint8List,
+                                    width: 110,
+                                    height: 150,
+                                    fit: BoxFit.cover,
+                                  ),
                                 );
                               }
                               return ClipRRect(

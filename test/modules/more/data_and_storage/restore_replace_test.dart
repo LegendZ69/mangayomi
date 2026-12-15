@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:isar_community/isar.dart';
@@ -28,6 +29,7 @@ import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/models/tracker_library_cache.dart';
 import 'package:mangayomi/models/update.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/backup.dart';
+import 'package:mangayomi/modules/more/data_and_storage/providers/backup_decoder.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupManga.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupMihon.pb.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/proto/BackupSource.pb.dart';
@@ -69,6 +71,11 @@ Future<(BuildContext, WidgetRef)> _pumpShell(WidgetTester tester) async {
   late WidgetRef widgetRef;
   await tester.pumpWidget(
     ProviderScope(
+      // As in main.dart: a failed provider is not run again. Riverpod's
+      // default would retry a failed restore ten times on real timers
+      // (about 38 s here), so the failure case hung on the wall clock and
+      // restored the same broken backup eleven times.
+      retry: (_, _) => null,
       overrides: [
         routerCurrentLocationStateProvider.overrideWith(_NoRouterLocation.new),
       ],
@@ -314,6 +321,50 @@ void main() {
     expect(_library(), ['New']);
   });
 
+  testWidgets('replacing with a Mihon or Kotatsu backup keeps the tracker '
+      'logins', (tester) async {
+    // Neither format carries them, and both replaces signed the user out of
+    // every tracker.
+    final (ctx, ref) = await _pumpShell(tester);
+
+    await tester.runAsync(() async {
+      await isar.writeTxn(
+        () => isar.trackPreferences.put(
+          TrackPreference(syncId: 2, username: 'reader', oAuth: 'token'),
+        ),
+      );
+      final mihon = '${directory.path}/mihon_test.tachibk';
+      File(mihon).writeAsBytesSync(
+        GZipEncoder().encodeBytes(
+          BackupMihon(
+            backupManga: [
+              BackupManga()
+                ..source = Int64(7)
+                ..url = '/new'
+                ..title = 'New'
+                ..favorite = true,
+            ],
+          ).writeToBuffer(),
+        ),
+      );
+      await ref.read(
+        doRestoreProvider(path: mihon, context: ctx, merge: false).future,
+      );
+      expect(isar.trackPreferences.getSync(2)?.oAuth, 'token');
+
+      final kotatsu = '${directory.path}/kotatsu_test.zip';
+      File(kotatsu).writeAsBytesSync(
+        ZipEncoder().encode(
+          Archive()
+            ..addFile(ArchiveFile.string('categories', '[]'))
+            ..addFile(ArchiveFile.string('favourites', '[]')),
+        ),
+      );
+      await ref.read(doRestoreProvider(path: kotatsu, context: ctx).future);
+      expect(isar.trackPreferences.getSync(2)?.oAuth, 'token');
+    });
+  });
+
   testWidgets('a restore that fails says so, and keeps the library', (
     tester,
   ) async {
@@ -344,5 +395,94 @@ void main() {
 
     expect(error, isNotNull);
     expect(_library(), ['Old']);
+  });
+
+  group('the password a backup embeds', () {
+    // What reached secure storage: the device's backup password.
+    late List<String?> stored;
+
+    String writeBackup() {
+      final path = '${directory.path}/mangayomi_embedded.backup';
+      final archive = Archive()
+        ..addFile(
+          ArchiveFile.string(
+            'mangayomi_embedded.backup.db',
+            jsonEncode({
+              'version': '2',
+              'manga': [],
+              'settings': [Settings().toJson()],
+              'backupEncryptionPassword': 'older',
+            }),
+          ),
+        );
+      File(path).writeAsBytesSync(ZipEncoder().encode(archive));
+      return path;
+    }
+
+    setUp(() {
+      stored = [];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+            (call) async {
+              final arguments = call.arguments as Map?;
+              if (call.method == 'write') stored.add(arguments?['value']);
+              if (call.method == 'containsKey') return false;
+              return null;
+            },
+          );
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+            null,
+          );
+    });
+
+    testWidgets('is not stored by opening the backup to preview it', (
+      tester,
+    ) async {
+      // The preview decodes the backup before anything is chosen: a restore
+      // cancelled there used to leave every later backup on this password.
+      final (ctx, _) = await _pumpShell(tester);
+      await tester.runAsync(() => decodeMangayomiBackup(writeBackup(), ctx));
+
+      expect(stored, isEmpty);
+    });
+
+    testWidgets('is not stored by a merge, which keeps this device\'s '
+        'settings', (tester) async {
+      final (ctx, ref) = await _pumpShell(tester);
+      await tester.runAsync(
+        () => ref.read(
+          doRestoreProvider(
+            path: writeBackup(),
+            context: ctx,
+            merge: true,
+          ).future,
+        ),
+      );
+
+      expect(stored, isEmpty);
+    });
+
+    testWidgets('is stored by a replace, which brings the backup\'s settings', (
+      tester,
+    ) async {
+      final (ctx, ref) = await _pumpShell(tester);
+      await tester.runAsync(
+        () => ref.read(
+          doRestoreProvider(
+            path: writeBackup(),
+            context: ctx,
+            merge: false,
+          ).future,
+        ),
+      );
+
+      expect(stored, ['older']);
+    });
   });
 }

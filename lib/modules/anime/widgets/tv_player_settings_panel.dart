@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
@@ -29,6 +31,7 @@ class TvPlayerSettingsPanel extends ConsumerStatefulWidget {
     required this.headerFocusNode,
     required this.onExitLeft,
     required this.onClose,
+    required this.shadersAvailable,
   });
 
   final Player player;
@@ -45,6 +48,10 @@ class TvPlayerSettingsPanel extends ConsumerStatefulWidget {
   // geometric directional focus across the split was losing focus entirely.
   final VoidCallback onExitLeft;
   final VoidCallback onClose;
+  // The shader commands are script messages registered by the mpv config's
+  // scripts; without the mpv config nothing receives them, so the category
+  // is left out, as the phone and desktop menu leave it out.
+  final bool shadersAvailable;
 
   @override
   ConsumerState<TvPlayerSettingsPanel> createState() =>
@@ -66,9 +73,9 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
     ('NVIDIA Image Scaling', 'set_nvidia'),
     ('Off (clear shaders)', 'clear_anime'),
   ];
+  // Offered through [tvDecoderChoices], which keeps those mpv has here.
   static const _decoders = [
     ('auto', 'Auto (hardware)'),
-    ('auto-copy', 'Auto-copy'),
     ('mediacodec', 'MediaCodec — HW (Android)'),
     ('mediacodec-copy', 'MediaCodec — HW+ (Android)'),
     ('videotoolbox', 'VideoToolbox (Apple)'),
@@ -89,13 +96,46 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
   // null = the category list; otherwise the open category's key.
   String? _open;
 
+  // The category last opened, which takes the focus back on the way out.
+  String? _left;
+
+  // Where the focus lands when the list changes: the first option of a page,
+  // or the category just left. A row's autofocus cannot do it: the route's
+  // scope still has a focused child (the header, which takes the focus back
+  // from the row that went away), and autofocus applies only to a scope
+  // without one.
+  final _pageFocus = FocusNode();
+  final _categoryFocus = FocusNode();
+
   NativePlayer get _native => widget.player.platform as NativePlayer;
 
-  void _drill(String key) => setState(() => _open = key);
+  @override
+  void dispose() {
+    _pageFocus.dispose();
+    _categoryFocus.dispose();
+    super.dispose();
+  }
+
+  /// Focuses [node] once the list holding it is built, if it has a row (an
+  /// empty track list has none, and the focus stays where it went).
+  void _focusAfterFrame(FocusNode node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && node.context != null) node.requestFocus();
+    });
+  }
+
+  void _drill(String key) {
+    setState(() => _open = key);
+    _focusAfterFrame(_pageFocus);
+  }
 
   bool _handleBack() {
     if (_open != null) {
-      setState(() => _open = null);
+      setState(() {
+        _left = _open;
+        _open = null;
+      });
+      _focusAfterFrame(_categoryFocus);
       return true;
     }
     widget.onClose();
@@ -198,15 +238,19 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
       ('quality', Symbols.high_quality_rounded, 'Quality'),
       ('subtitles', Symbols.subtitles_rounded, 'Subtitles'),
       ('audio', Symbols.audiotrack_rounded, 'Audio'),
-      ('shaders', Symbols.auto_awesome_rounded, 'Shaders'),
+      if (widget.shadersAvailable)
+        ('shaders', Symbols.auto_awesome_rounded, 'Shaders'),
       ('decoder', Symbols.memory_rounded, 'Decoder'),
       ('stats', Symbols.insights_rounded, 'Stats for nerds'),
     ];
     return ListView(
       children: [
-        for (final e in entries)
+        for (final (i, e) in entries.indexed)
           _NavRow(
             accent: accent,
+            focusNode: (_left == null ? i == 0 : e.$1 == _left)
+                ? _categoryFocus
+                : null,
             icon: e.$2,
             label: e.$3,
             trailing: const Icon(
@@ -230,7 +274,7 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
               for (final (i, s) in _speeds.indexed)
                 _OptionRow(
                   accent: accent,
-                  autofocus: i == 0,
+                  focusNode: i == 0 ? _pageFocus : null,
                   label: _fmtSpeed(s),
                   selected: (s - rate).abs() < 0.001,
                   onTap: () => widget.onSetSpeed(s),
@@ -252,7 +296,7 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
               for (final (i, sh) in _shaders.indexed)
                 _OptionRow(
                   accent: accent,
-                  autofocus: i == 0,
+                  focusNode: i == 0 ? _pageFocus : null,
                   label: sh.$1,
                   selected: current == sh.$1,
                   onTap: () => _native.command(['script-message', sh.$2]),
@@ -264,10 +308,12 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
         final currentHwdec = ref.watch(hwdecModeStateProvider());
         return ListView(
           children: [
-            for (final (i, d) in _decoders.indexed)
+            for (final (i, d) in tvDecoderChoices(
+              Platform.operatingSystem,
+            ).indexed)
               _OptionRow(
                 accent: accent,
-                autofocus: i == 0,
+                focusNode: i == 0 ? _pageFocus : null,
                 label: d.$2,
                 selected: currentHwdec == d.$1,
                 onTap: () {
@@ -284,7 +330,7 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
             for (final (i, st) in _stats.indexed)
               _NavRow(
                 accent: accent,
-                autofocus: i == 0,
+                focusNode: i == 0 ? _pageFocus : null,
                 icon: Symbols.insights_rounded,
                 label: st.$1,
                 onTap: () => _native.command(['script-binding', st.$2]),
@@ -325,7 +371,7 @@ class _TvPlayerSettingsPanelState extends ConsumerState<TvPlayerSettingsPanel> {
             for (final (i, o) in options.indexed)
               _OptionRow(
                 accent: accent,
-                autofocus: i == 0,
+                focusNode: i == 0 ? _pageFocus : null,
                 label: o.label,
                 selected: o.selected,
                 onTap: o.onTap,
@@ -350,14 +396,14 @@ class _NavRow extends StatefulWidget {
     required this.label,
     required this.onTap,
     this.trailing,
-    this.autofocus = false,
+    this.focusNode,
   });
   final Color accent;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final Widget? trailing;
-  final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   State<_NavRow> createState() => _NavRowState();
@@ -369,7 +415,7 @@ class _NavRowState extends State<_NavRow> {
   @override
   Widget build(BuildContext context) {
     return Focus(
-      autofocus: widget.autofocus,
+      focusNode: widget.focusNode,
       onFocusChange: (f) => setState(() => _focused = f),
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent && _isSelect(event.logicalKey)) {
@@ -410,13 +456,13 @@ class _OptionRow extends StatefulWidget {
     required this.label,
     required this.selected,
     required this.onTap,
-    this.autofocus = false,
+    this.focusNode,
   });
   final Color accent;
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  final bool autofocus;
+  final FocusNode? focusNode;
 
   @override
   State<_OptionRow> createState() => _OptionRowState();
@@ -428,7 +474,7 @@ class _OptionRowState extends State<_OptionRow> {
   @override
   Widget build(BuildContext context) {
     return Focus(
-      autofocus: widget.autofocus,
+      focusNode: widget.focusNode,
       onFocusChange: (f) => setState(() => _focused = f),
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent && _isSelect(event.logicalKey)) {
@@ -474,6 +520,18 @@ class _OptionRowState extends State<_OptionRow> {
     );
   }
 }
+
+/// The decoders the panel offers on [os]: those the shared [hwdecs] table
+/// gives mpv there. Another platform's decoder left the episode decoded in
+/// software, and one the table lacks was replaced at the next start, leaving
+/// no row checked.
+@visibleForTesting
+List<(String, String)> tvDecoderChoices(String os) => [
+  for (final d in _TvPlayerSettingsPanelState._decoders)
+    if (hwdecs[d.$1] case final platforms?
+        when platforms.contains('all') || platforms.contains(os))
+      d,
+];
 
 bool _isSelect(LogicalKeyboardKey k) =>
     k == LogicalKeyboardKey.select ||

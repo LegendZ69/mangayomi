@@ -11,6 +11,11 @@ import 'package:mangayomi/services/http/custom_extended_image_provider.dart';
 /// saved KB matters).
 const int _coverMaxBytes = 200 << 10;
 
+/// How long one attempt at a thumbnail may wait for its host, as for
+/// [coverProvider]. A limit also makes a failed thumbnail wait a while before
+/// it is asked for again, instead of on every rebuild of the list showing it.
+const Duration _thumbnailTimeLimit = Duration(seconds: 20);
+
 /// Returns an `ImageProvider` for a manga / anime cover URL that decodes at
 /// thumbnail resolution rather than the source resolution.
 ///
@@ -59,7 +64,11 @@ Widget cachedNetworkImage({
 }) {
   return ExtendedImage(
     image: useCustomNetworkImage
-        ? CustomExtendedNetworkImageProvider(imageUrl, headers: headers)
+        ? CustomExtendedNetworkImageProvider(
+            imageUrl,
+            headers: headers,
+            timeLimit: _thumbnailTimeLimit,
+          )
         : ExtendedNetworkImageProvider(imageUrl, headers: headers),
     width: width,
     height: height,
@@ -90,7 +99,11 @@ Widget cachedCompressedNetworkImage({
   return ExtendedImage(
     image: ExtendedResizeImage(
       useCustomNetworkImage
-          ? CustomExtendedNetworkImageProvider(imageUrl, headers: headers)
+          ? CustomExtendedNetworkImageProvider(
+              imageUrl,
+              headers: headers,
+              timeLimit: _thumbnailTimeLimit,
+            )
           : ExtendedNetworkImageProvider(imageUrl, headers: headers),
       maxBytes: maxBytes,
     ),

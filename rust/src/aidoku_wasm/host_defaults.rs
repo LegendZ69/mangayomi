@@ -1,8 +1,8 @@
 //! `defaults` WASM host imports: source settings/preferences key-value store,
 //! mirroring `lib/eval/aidoku/src/imports/defaults.dart` +
 //! `lib/eval/aidoku/src/store/settings_store.dart` (a process-wide shared
-//! store keyed by `"$sourceKey.$key"` with a plain `"$key"` fallback/mirror,
-//! so generic keys like `"languages"` can be shared across sources).
+//! store keyed by `"$sourceKey.$key"`, read with a plain `"$key"` fallback;
+//! sources only ever write their own namespace).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -73,6 +73,13 @@ fn get_value(namespace: &str, key: &str) -> Option<DefaultValue> {
     map.get(&format!("{namespace}.{key}"))
         .or_else(|| map.get(key))
         .cloned()
+}
+
+/// A source's own write goes under its namespace only. Mirrored to the bare
+/// key, it would be read back by every other source that has no value of
+/// its own: a token one source saved would be sent to another's server.
+fn set_source_value(namespace: &str, key: &str, value: Option<DefaultValue>) {
+    set_value(&format!("{namespace}.{key}"), value);
 }
 
 pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
@@ -146,11 +153,29 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                 _ => None,
             };
             let ns = caller.data().source_key.clone();
-            set_value(&format!("{ns}.{key}"), value.clone());
-            set_value(&key, value);
+            set_source_value(&ns, &key, value);
             0
         },
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_value_is_not_read_by_another_source() {
+        set_source_value(
+            "test.source_a",
+            "test_token",
+            Some(DefaultValue::Str("secret".into())),
+        );
+        assert!(matches!(
+            get_value("test.source_a", "test_token"),
+            Some(DefaultValue::Str(s)) if s == "secret"
+        ));
+        assert!(get_value("test.source_b", "test_token").is_none());
+    }
 }

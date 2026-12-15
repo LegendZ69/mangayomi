@@ -42,7 +42,7 @@ final class AndroidProxyServerStateProvider
 }
 
 String _$androidProxyServerStateHash() =>
-    r'5af5a18f670cfcb8860a589ead27e1d63ec2b84e';
+    r'b76aa94d788a764be0ad631f88c1bef3dafe265f';
 
 abstract class _$AndroidProxyServerState extends $Notifier<String> {
   String build();
@@ -532,7 +532,7 @@ final class GetRepoInfosProvider
   }
 }
 
-String _$getRepoInfosHash() => r'3bb175fd2be99ad6c0764de12caf1ff2f200f82a';
+String _$getRepoInfosHash() => r'644ff35bf1629c7ca39c3f3e8da51faf7bb88a00';
 
 final class GetRepoInfosFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<Repo?>, String> {

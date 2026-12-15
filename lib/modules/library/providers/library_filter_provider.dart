@@ -29,6 +29,31 @@ List<T> sortByUnreadCount<T>(
   return sorted;
 }
 
+/// Orders two entries for the sorts that read the entry itself: by name (0),
+/// last read (1), last update (2) and date added (6).
+///
+/// A name or a date is null on rows that came from a sync, a backup or a local
+/// folder's metadata file. The sort runs while the library builds, so a null
+/// check here replaced the whole tab with an error. Names compare without
+/// case, or every lower-case title is listed after the capitalised ones.
+int compareLibraryManga(Manga a, Manga b, int sortType) {
+  switch (sortType) {
+    case 0:
+      final aName = a.name ?? '';
+      final bName = b.name ?? '';
+      final byName = aName.toLowerCase().compareTo(bName.toLowerCase());
+      return byName != 0 ? byName : aName.compareTo(bName);
+    case 1:
+      return (a.lastRead ?? 0).compareTo(b.lastRead ?? 0);
+    case 2:
+      return (a.lastUpdate ?? 0).compareTo(b.lastUpdate ?? 0);
+    case 6:
+      return (a.dateAdded ?? 0).compareTo(b.dateAdded ?? 0);
+    default:
+      return 0;
+  }
+}
+
 /// Pre-fetches all downloaded chapter IDs in a single Isar query.
 /// Returns a [Set<int>] for O(1) lookup instead of per-chapter queries.
 @riverpod
@@ -78,26 +103,42 @@ List<Manga> filteredLibraryManga(
         .toList();
   } else {
     mangas = data.where((element) {
-      // Filter by download — uses Set lookup instead of per-chapter Isar query
+      // Filter by download — uses Set lookup instead of per-chapter Isar query.
+      // A local entry's chapters are files on the device. It has no Download
+      // rows and still counts as downloaded: without that, Downloaded only
+      // emptied the local library. A torrent is streamed, so it does not.
+      final isLocal =
+          (element.isLocalArchive ?? false) && element.source != 'torrent';
       if (downloadFilterType == 1 || downloadedOnly) {
-        final hasDownloaded = element.chapters.any(
-          (chap) => chap.id != null && downloadedIds.contains(chap.id),
-        );
+        final hasDownloaded =
+            isLocal ||
+            element.chapters.any(
+              (chap) => chap.id != null && downloadedIds.contains(chap.id),
+            );
         if (!hasDownloaded) return false;
       } else if (downloadFilterType == 2) {
-        final allNotDownloaded = element.chapters.every(
-          (chap) => chap.id == null || !downloadedIds.contains(chap.id),
-        );
+        final allNotDownloaded =
+            !isLocal &&
+            element.chapters.every(
+              (chap) => chap.id == null || !downloadedIds.contains(chap.id),
+            );
         if (!allNotDownloaded) return false;
       }
 
-      // Filter by unread or started
-      if (unreadFilterType == 1 || startedFilterType == 1) {
-        final hasUnread = element.chapters.any((chap) => !chap.isRead!);
-        if (!hasUnread) return false;
-      } else if (unreadFilterType == 2 || startedFilterType == 2) {
-        final allRead = element.chapters.every((chap) => chap.isRead!);
-        if (!allRead) return false;
+      // Filter by unread: something is left to read (1) or nothing is (2).
+      if (unreadFilterType != 0) {
+        final hasUnread = element.chapters.any(
+          (chap) => !(chap.isRead ?? false),
+        );
+        if (hasUnread != (unreadFilterType == 1)) return false;
+      }
+
+      // Filter by started: something has been read (1) or nothing has (2).
+      // Its own test: it used to share the unread one, so Started listed
+      // entries that were never opened, and each filter overrode the other.
+      if (startedFilterType != 0) {
+        final hasRead = element.chapters.any((chap) => chap.isRead ?? false);
+        if (hasRead != (startedFilterType == 1)) return false;
       }
 
       // Filter by bookmarked
@@ -183,20 +224,7 @@ List<Manga> filteredLibraryManga(
         (a, b) => (lastUpload[a.id] ?? "").compareTo(lastUpload[b.id] ?? ""),
       );
     } else {
-      mangas.sort((a, b) {
-        switch (sortType) {
-          case 0:
-            return a.name!.compareTo(b.name!);
-          case 1:
-            return a.lastRead!.compareTo(b.lastRead!);
-          case 2:
-            return a.lastUpdate?.compareTo(b.lastUpdate ?? 0) ?? 0;
-          case 6:
-            return a.dateAdded?.compareTo(b.dateAdded ?? 0) ?? 0;
-          default:
-            return 0;
-        }
-      });
+      mangas.sort((a, b) => compareLibraryManga(a, b, sortType));
     }
   }
 

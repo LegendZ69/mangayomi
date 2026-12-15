@@ -76,4 +76,50 @@ void main() {
     );
     expect(out, hasLength(1));
   });
+
+  group('pickContinueEntries', () {
+    test('reads the chapters and series of the shelf, not of the history', () {
+      // 300 series in the library, each read on several days.
+      final library = {for (var m = 1; m <= 300; m++) m};
+      final history = [
+        for (var i = 0; i < 1000; i++) _history(10000 + i, i % 300 + 1, i),
+      ];
+      final askedChapters = <int>[];
+      final askedSeries = <int>[];
+      final out = pickContinueEntries(
+        history,
+        libraryIds: library,
+        chaptersByIds: (ids) {
+          askedChapters.addAll(ids);
+          return [for (final id in ids) _chapter(id, (id - 10000) % 300 + 1)];
+        },
+        mangasByIds: (ids) {
+          askedSeries.addAll(ids);
+          return [for (final id in ids) _manga(id)];
+        },
+      );
+      expect(out, hasLength(12));
+      // The latest reads, newest first.
+      expect(out.first.chapter.id, 10999);
+      expect(askedChapters, hasLength(12));
+      expect(askedSeries, hasLength(12));
+    });
+
+    test('looks further back past rows it cannot show', () {
+      final out = pickContinueEntries(
+        [
+          // Newest: a series no longer in the library, a chapter gone.
+          _history(30, 3, 500),
+          _history(99, 1, 400),
+          _history(10, 1, 300),
+          _history(20, 2, 200),
+        ],
+        libraryIds: {1, 2},
+        chaptersByIds: (ids) => [for (final id in ids) chapters[id]],
+        mangasByIds: (ids) => [for (final id in ids) mangas[id]],
+        limit: 1,
+      );
+      expect(out.map((e) => e.chapter.id), [10]);
+    });
+  });
 }

@@ -12,12 +12,14 @@ import 'package:mangayomi/modules/more/data_and_storage/providers/backup_compres
 import 'package:mangayomi/modules/more/data_and_storage/providers/backup_encryption.dart';
 import 'package:mangayomi/modules/more/data_and_storage/providers/storage_usage.dart';
 import 'package:mangayomi/modules/more/data_and_storage/widgets/backup_encryption_password_dialog.dart';
+import 'package:mangayomi/modules/more/data_and_storage/widgets/download_index_tile.dart';
 import 'package:mangayomi/modules/more/data_and_storage/widgets/rollback_last_change_tile.dart';
 import 'package:mangayomi/modules/more/data_and_storage/widgets/source_management_tiles.dart';
 import 'package:mangayomi/modules/more/data_and_storage/widgets/unified_restore.dart';
 import 'package:mangayomi/modules/more/settings/downloads/providers/downloads_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/services/backup_password_storage.dart';
+import 'package:mangayomi/utils/local_directory_access.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 
 class DataAndStorage extends ConsumerWidget {
@@ -183,6 +185,7 @@ class DataAndStorage extends ConsumerWidget {
             title: l10n.group_library_maintenance,
             children: const [
               MissingSourceCheckTile(),
+              DownloadIndexTile(),
               MergeDuplicateMangaTile(),
               DeleteSourceTile(),
             ],
@@ -241,9 +244,10 @@ class DataAndStorage extends ConsumerWidget {
       ref.read(downloadLocationStateProvider.notifier).set("");
       return;
     }
-    final result = await FilePicker.getDirectoryPath(
-      linuxOptions: const LinuxOptions(lockParentWindow: true),
-    );
+    // The same picker as Downloads: on iOS it is the app's own, which keeps
+    // access to a folder outside the app; file_picker's gave a path the
+    // downloads could not write to.
+    final result = await LocalDirectoryAccess.pickFolder();
     if (result != null) {
       ref.read(downloadLocationStateProvider.notifier).set(result);
     }

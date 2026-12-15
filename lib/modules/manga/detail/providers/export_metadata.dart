@@ -12,7 +12,7 @@ const _coverTimeout = Duration(seconds: 20);
 
 /// Marks a cover taken from a downloaded page, a stand-in until the series'
 /// own cover could be fetched.
-const _pageCoverMarker = '.cover-from-page';
+const pageCoverMarker = '.cover-from-page';
 
 Future<void> exportMangaMetadata({
   required Manga manga,
@@ -47,14 +47,18 @@ Future<void> exportMangaMetadata({
 /// Fetches the series' own cover into [directory] when there is none yet or
 /// only one taken from a page. Meant to run once a download is done, so a
 /// slow source never holds up the download itself.
+///
+/// Bails out if [directory] is already gone (or disappears while the request
+/// is in flight), so deleting the chapter does not get undone by a late cover.
 Future<void> fetchMissingMangaCover({
   required Manga manga,
   required Directory directory,
   Map<String, String>? headers,
 }) async {
-  final marker = File(p.join(directory.path, _pageCoverMarker));
+  if (!await directory.exists()) return;
+  final marker = File(p.join(directory.path, pageCoverMarker));
   if (findMangaCoverFile(directory) != null && !await marker.exists()) return;
-  await _downloadCover(manga, directory, headers);
+  await _downloadCover(manga, directory, headers, createDirectory: false);
 }
 
 /// Downloads [manga]'s cover into [directory], replacing the one there.
@@ -62,8 +66,9 @@ Future<void> fetchMissingMangaCover({
 Future<void> _downloadCover(
   Manga manga,
   Directory directory,
-  Map<String, String>? headers,
-) async {
+  Map<String, String>? headers, {
+  bool createDirectory = true,
+}) async {
   final imageUrl = (manga.customCoverFromTracker ?? manga.imageUrl ?? "")
       .trim();
   final uri = Uri.tryParse(imageUrl);
@@ -78,12 +83,16 @@ Future<void> _downloadCover(
     // Also bounded here: the Dart HTTP client ignores the settings above.
     final res = await client.get(uri, headers: headers).timeout(_coverTimeout);
     if (res.statusCode >= 400 || res.bodyBytes.isEmpty) return;
-    await directory.create(recursive: true);
+    if (createDirectory) {
+      await directory.create(recursive: true);
+    } else if (!await directory.exists()) {
+      return;
+    }
     // One cover at a time: another extension would be found first.
     findMangaCoverFile(directory)?.deleteSync();
     final ext = detectImageExtension(res.bodyBytes);
     await File(p.join(directory.path, "cover$ext")).writeAsBytes(res.bodyBytes);
-    final marker = File(p.join(directory.path, _pageCoverMarker));
+    final marker = File(p.join(directory.path, pageCoverMarker));
     if (await marker.exists()) await marker.delete();
   } catch (_) {
     // A cover is optional: without one, the folder simply has none.
@@ -108,6 +117,6 @@ Future<void> exportMangaCoverFromFile({
   final coverFile = File(p.join(directory.path, "cover$ext"));
   await coverFile.writeAsBytes(bytes);
   if (fromPage) {
-    await File(p.join(directory.path, _pageCoverMarker)).writeAsString('');
+    await File(p.join(directory.path, pageCoverMarker)).writeAsString('');
   }
 }

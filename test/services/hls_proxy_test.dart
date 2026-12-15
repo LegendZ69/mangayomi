@@ -160,6 +160,92 @@ segments/1.ts
     expect(bytes, 8);
   });
 
+  test(
+    'resolves playlist entries against the address after a redirect',
+    () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      upstream.listen((request) async {
+        if (request.uri.path == '/stream/abc') {
+          request.response
+            ..statusCode = HttpStatus.found
+            ..headers.set(HttpHeaders.locationHeader, '/hls/abc/master.m3u8');
+        } else {
+          request.response.write('#EXTM3U\n#EXTINF:4,\nseg-1.ts\n');
+        }
+        await request.response.close();
+      });
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final local = await HlsProxyService.instance.createUrl(
+        'http://127.0.0.1:${upstream.port}/stream/abc',
+        const {},
+      );
+      final playlist = await _readText(client, local);
+
+      expect(
+        playlist,
+        contains(
+          base64UrlEncode(
+            utf8.encode('http://127.0.0.1:${upstream.port}/hls/abc/seg-1.ts'),
+          ).replaceAll('=', ''),
+        ),
+      );
+    },
+  );
+
+  test('answers 502 when the upstream TLS handshake fails', () async {
+    // Plain HTTP spoken to an https:// URL: the handshake fails with a
+    // HandshakeException, which package:http passes through unwrapped.
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((request) => request.response.close());
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final local = await HlsProxyService.instance.createUrl(
+      'https://127.0.0.1:${upstream.port}/master.m3u8',
+      const {},
+    );
+    final response = await (await client.getUrl(Uri.parse(local))).close();
+    await response.drain<void>();
+
+    expect(response.statusCode, HttpStatus.badGateway);
+  });
+
+  test('evicts the session used longest ago, not the oldest', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((request) async {
+      request.response.write('#EXTM3U\n');
+      await request.response.close();
+    });
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<String> create() => HlsProxyService.instance.createUrl(
+      'http://127.0.0.1:${upstream.port}/master.m3u8',
+      const {},
+    );
+    Future<int> status(String url) async {
+      final response = await (await client.getUrl(Uri.parse(url))).close();
+      await response.drain<void>();
+      return response.statusCode;
+    }
+
+    final playing = await create();
+    final idle = await create();
+    expect(await status(playing), HttpStatus.ok);
+    // One more than the cap leaves room for one of the two above.
+    for (var i = 0; i < 31; i++) {
+      await create();
+    }
+
+    expect(await status(playing), HttpStatus.ok);
+    expect(await status(idle), HttpStatus.notFound);
+  });
+
   test('JavaScript extensions can create a loopback HLS URL', () async {
     final runtime = getJavascriptRuntime();
     JsUtils(runtime).init();

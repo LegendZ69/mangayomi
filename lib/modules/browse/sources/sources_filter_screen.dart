@@ -35,7 +35,10 @@ class SourcesFilterScreen extends ConsumerWidget {
                 slivers: [
                   CustomSliverGroupedListView<Source, String>(
                     elements: entries,
-                    groupBy: (element) => element.lang!,
+                    // Lower-cased, as every comparison below is: Mihon and
+                    // Aidoku keep codes such as pt-BR as they are, and a raw
+                    // key never matched them, so the switch did nothing.
+                    groupBy: (element) => element.lang!.toLowerCase(),
                     groupSeparatorBuilder: (String groupByValue) =>
                         ShioriSwitchRow(
                           value: entries
@@ -69,7 +72,8 @@ class SourcesFilterScreen extends ConsumerWidget {
                       if (entries
                           .where(
                             (s) =>
-                                s.lang!.toLowerCase() == element.lang &&
+                                s.lang!.toLowerCase() ==
+                                    element.lang!.toLowerCase() &&
                                 s.isActive! &&
                                 s.itemType == itemType,
                           )

@@ -48,6 +48,38 @@ void main() {
     }
   });
 
+  testWidgets('keeps each phone gauge on its swipe side in a right-to-left '
+      'language', (tester) async {
+    const size = Size(390, 844);
+    await _setSurfaceSize(tester, size);
+
+    for (final isVolume in [true, false]) {
+      final value = ValueNotifier(0.5);
+      await tester.pumpWidget(
+        _testApp(
+          size: size,
+          child: Directionality(
+            textDirection: TextDirection.rtl,
+            child: MediaIndicatorBuilder(
+              value: value,
+              isVolumeIndicator: isVolume,
+              adaptiveMobilePlacement: true,
+            ),
+          ),
+        ),
+      );
+
+      // The brightness swipe is the screen's left half in every language.
+      final indicator = find.byKey(
+        ValueKey(
+          isVolume ? 'volume-indicator-card' : 'brightness-indicator-card',
+        ),
+      );
+      expect(tester.getCenter(indicator).dx > size.width / 2, isVolume);
+      value.dispose();
+    }
+  });
+
   testWidgets('preserves the existing desktop placement by default', (
     tester,
   ) async {

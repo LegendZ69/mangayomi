@@ -16,11 +16,24 @@ class ChapterRepository {
 
   Chapter? findByIdSync(int id) => isar.chapters.getSync(id);
 
-  Chapter? findByMangaIdAndName(int? mangaId, String? name) => isar.chapters
-      .filter()
-      .mangaIdEqualTo(mangaId)
-      .nameEqualTo(name)
-      .findFirstSync();
+  /// The chapter [id] stands for now, a library update having perhaps merged
+  /// its row into another; null once it is gone.
+  Chapter? findForReadingSync(int id) =>
+      isar.chapters.getSync(resolveChapterAlias(isar, id));
+
+  // Through the mangaId index: sync calls this for every update it applies,
+  // and a filter would walk every chapter each time. That index orders by
+  // read state first; the oldest row is taken, as the filter found it.
+  Chapter? findByMangaIdAndName(int? mangaId, String? name) {
+    final matches = isar.chapters
+        .where()
+        .mangaIdEqualToAnyIsRead(mangaId)
+        .filter()
+        .nameEqualTo(name)
+        .findAllSync();
+    if (matches.isEmpty) return null;
+    return matches.reduce((a, b) => a.id! <= b.id! ? a : b);
+  }
 
   Future<Chapter?> findByMangaIdAndNameAsync(int? mangaId, String? name) => isar
       .chapters
@@ -36,18 +49,18 @@ class ChapterRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Chapter? getByClientId(int clientId) => isar.chapters
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  // Through the clientId index, then the primary key: a filter would walk
+  // the whole collection, and sync calls this for every row it applies.
+  Chapter? getByClientId(int clientId) =>
+      isar.chapters.where().clientIdEqualTo(clientId).findFirstSync() ??
+      isar.chapters.getSync(clientId);
 
+  // Starts from the series' chapters, not from the whole collection.
   Chapter? findByUrlAndMangaId(String url, int mangaId) => isar.chapters
+      .where()
+      .mangaIdEqualToAnyIsRead(mangaId)
       .filter()
       .urlEqualTo(url)
-      .and()
-      .mangaIdEqualTo(mangaId)
       .findFirstSync();
 
   // Async twin, for callers already inside an async writeTxn/writeTransactionAsync
@@ -63,15 +76,32 @@ class ChapterRepository {
 
   List<Chapter?> getAllByIds(List<int> ids) => isar.chapters.getAllSync(ids);
 
+  // Every path a local chapter was imported from, once each. archivePath has
+  // no index, so this reads every chapter: it is for an explicit import,
+  // never for a build. Sync, so that a caller can compare it with what is on
+  // disk in one go, with no write landing in between.
+  List<String> archivePaths() => isar.chapters
+      .filter()
+      .archivePathIsNotEmpty()
+      .distinctByArchivePath()
+      .archivePathProperty()
+      .findAllSync()
+      .nonNulls
+      .toList();
+
   List<Chapter> getAllByMangaId(int? mangaId) => mangaId == null
       ? const []
       : isar.chapters.where().mangaIdEqualToAnyIsRead(mangaId).findAllSync();
 
-  Chapter? findLatestByMangaId(int? mangaId) => isar.chapters
-      .filter()
-      .mangaIdEqualTo(mangaId)
-      .sortByDateUploadDesc()
-      .findFirstSync();
+  // Through the mangaId index: the calendar asks this for every series it
+  // shows, and a filter walked the whole collection each time.
+  Chapter? findLatestByMangaId(int? mangaId) => mangaId == null
+      ? null
+      : isar.chapters
+            .where()
+            .mangaIdEqualToAnyIsRead(mangaId)
+            .sortByDateUploadDesc()
+            .findFirstSync();
 
   int countByMangaId(int? mangaId) => mangaId == null
       ? 0
@@ -116,6 +146,39 @@ class ChapterRepository {
     isar.writeTxnSync(() {
       chapter.updatedAt = DateTime.now().millisecondsSinceEpoch;
       isar.chapters.putSync(chapter);
+    });
+  });
+
+  /// Bookmarks chapter [id] (or not) on the row as stored, not on a copy
+  /// held elsewhere: such a copy written whole would also put back the
+  /// progress it was loaded with.
+  Future<void> setBookmarked(int id, bool value) => dbWriteQueue.run(() {
+    isar.writeTxnSync(() {
+      final stored = isar.chapters.getSync(id);
+      if (stored == null) return;
+      stored
+        ..isBookmarked = value
+        ..updatedAt = DateTime.now().millisecondsSinceEpoch;
+      isar.chapters.putSync(stored);
+    });
+  });
+
+  /// Puts [chapter], a reader's or player's own copy held for the whole
+  /// session, with the bookmark as stored now: it is set on the row
+  /// meanwhile (the reader's chapter list, a sync), and the copy's own
+  /// would undo it. Inside a write transaction.
+  void putProgressSync(Chapter chapter) {
+    final stored = isar.chapters.getSync(chapter.id!);
+    if (stored != null) chapter.isBookmarked = stored.isBookmarked;
+    isar.chapters.putSync(chapter);
+  }
+
+  /// [putProgressSync] in a transaction of its own, stamping updatedAt as
+  /// [save] does.
+  Future<void> saveProgress(Chapter chapter) => dbWriteQueue.run(() {
+    isar.writeTxnSync(() {
+      chapter.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      putProgressSync(chapter);
     });
   });
 
@@ -182,6 +245,8 @@ class ChapterRepository {
     required bool Function(int) isScheduled,
     Future<List<Directory>> Function(Chapter, {Settings? settings})?
     resolveDirectories,
+    Set<String> liveUrls = const {},
+    Set<String> ambiguousLabels = const {},
   }) => consolidateChapterDuplicates(
     isar,
     chapters,
@@ -189,6 +254,8 @@ class ChapterRepository {
     now: now,
     isScheduled: isScheduled,
     resolveDirectories: resolveDirectories,
+    liveUrls: liveUrls,
+    ambiguousLabels: ambiguousLabels,
   );
 
   // Escape hatch for chapter-rooted transactions too specific to name

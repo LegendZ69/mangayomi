@@ -128,11 +128,14 @@ class SourceRepository {
   List<Source> getAddedByItemType(ItemType itemType) =>
       isar.sources.where().itemTypeIsAddedEqualTo(itemType, true).findAllSync();
 
+  // Only rows without code: a self-made extension unticked in the sources
+  // filter is isLocal and not isAdded too, and its code exists nowhere else.
   List<Id> getOrphanedLocalIds() => isar.sources
       .filter()
       .idIsNotNull()
       .isLocalEqualTo(true)
       .isAddedEqualTo(false)
+      .group((q) => q.sourceCodeIsNull().or().sourceCodeIsEmpty())
       .idProperty()
       .findAllSync();
 
@@ -193,16 +196,23 @@ class SourceRepository {
   Future<void> markLastUsed(ItemType itemType, int? sourceId) =>
       dbWriteQueue.run(
         () => isar.writeTxn(() async {
-          final sources = await isar.sources
+          // Only the rows whose flag changes: a row carries the extension's
+          // code, so rewriting every source on each tap is megabytes of
+          // writes and re-reads for every sources watcher.
+          final candidates = await isar.sources
               .filter()
-              .idIsNotNull()
               .itemTypeEqualTo(itemType)
+              .group((q) => q.lastUsedEqualTo(true).or().idEqualTo(sourceId))
               .findAll();
-          final updated = sources.map((src) {
-            return src
-              ..lastUsed = src.id == sourceId
-              ..updatedAt = DateTime.now().millisecondsSinceEpoch;
-          }).toList();
+          final now = DateTime.now().millisecondsSinceEpoch;
+          final updated = candidates
+              .where((src) => (src.lastUsed ?? false) != (src.id == sourceId))
+              .map(
+                (src) => src
+                  ..lastUsed = src.id == sourceId
+                  ..updatedAt = now,
+              )
+              .toList();
           await isar.sources.putAll(updated);
         }),
       );

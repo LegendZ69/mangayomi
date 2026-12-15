@@ -1,3 +1,5 @@
+import 'package:mangayomi/modules/koharu/koharu_hub_screen.dart';
+import 'package:mangayomi/modules/koharu/koharu_settings_screen.dart';
 import 'package:mangayomi/modules/more/settings/keyboard_shortcuts/keyboard_shortcuts_screen.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:bot_toast/bot_toast.dart';
@@ -60,6 +62,7 @@ import 'package:mangayomi/modules/manga/reader/reader_view.dart';
 import 'package:mangayomi/modules/more/about/about_screen.dart';
 import 'package:mangayomi/modules/more/about/error_reports_screen.dart';
 import 'package:mangayomi/modules/more/about/licenses_screen.dart';
+import 'package:mangayomi/modules/more/about/version_history_screen.dart';
 import 'package:mangayomi/modules/more/download_queue/download_queue_screen.dart';
 import 'package:mangayomi/modules/more/more_screen.dart';
 import 'package:mangayomi/modules/more/settings/appearance/appearance_screen.dart';
@@ -130,19 +133,32 @@ class RouterCurrentLocationState extends _$RouterCurrentLocationState {
     return null;
   }
 
+  GoRouterDelegate? _delegate;
+  VoidCallback? _onChange;
+
   void _listener() {
     final router = ref.read(routerProvider);
-    router.routerDelegate.addListener(() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final RouteMatchList matches =
-            router.routerDelegate.currentConfiguration;
-        final RouteMatch lastMatch = matches.last;
-        final RouteMatchList matchList = lastMatch is ImperativeRouteMatch
-            ? lastMatch.matches
-            : matches;
-        state = matchList.uri.toString();
-      });
-    });
+    // Moved to the router there is now rather than added once more: each
+    // refresh used to leave another listener behind.
+    if (_onChange != null) _delegate?.removeListener(_onChange!);
+    final delegate = router.routerDelegate;
+    void publish() {
+      final RouteMatchList matches = delegate.currentConfiguration;
+      if (matches.isEmpty) return;
+      final RouteMatch lastMatch = matches.last;
+      final RouteMatchList matchList = lastMatch is ImperativeRouteMatch
+          ? lastMatch.matches
+          : matches;
+      state = matchList.uri.toString();
+    }
+
+    _delegate = delegate;
+    _onChange = () =>
+        WidgetsBinding.instance.addPostFrameCallback((_) => publish());
+    delegate.addListener(_onChange!);
+    // Where the app opened is never announced: going there again at startup
+    // changes nothing, so the delegate stays quiet.
+    publish();
   }
 
   void refresh() {
@@ -269,6 +285,7 @@ class RouterNotifier extends ChangeNotifier {
       builder: (data) => GlobalSearchScreen(search: data.$1, itemType: data.$2),
     ),
     _genericRoute(name: "about", child: const AboutScreen()),
+    _genericRoute(name: "versionHistory", child: const VersionHistoryScreen()),
     _genericRoute(name: "errorReports", child: const ErrorReportsScreen()),
     _genericRoute(name: "openSourceLicenses", child: const LicensesScreen()),
     _genericRoute(name: "track", child: const TrackScreen()),
@@ -389,6 +406,24 @@ class RouterNotifier extends ChangeNotifier {
       name: "watchOrder",
       builder: (data) => WatchOrderScreen(media: data.$1, track: data.$2),
     ),
+    GoRoute(
+      name: "koharu",
+      path: "/koharu",
+      pageBuilder: (context, state) {
+        final query =
+            (state.extra is String ? state.extra as String : null) ??
+            state.uri.queryParameters['q'];
+        return transitionPage(
+          key: state.pageKey,
+          name: state.name ?? state.path,
+          child: KoharuHubScreen(initialQuery: query),
+        );
+      },
+    ),
+    _genericRoute(
+      name: "koharuSettings",
+      child: const KoharuSettingsScreen(),
+    ),
   ];
 
   StatefulShellBranch _branch(GoRoute route) =>
@@ -409,6 +444,9 @@ class RouterNotifier extends ChangeNotifier {
       // once.
       pageBuilder: (context, state) => transitionPage(
         key: state.pageKey,
+        // What the error reports call the screen, as go_router's own pages
+        // are named.
+        name: state.name ?? state.path,
         child: builder == null
             ? child!
             : routeChild<T>(
@@ -435,8 +473,8 @@ Widget routeChild<T>({
 /// A page that moves as the theme says: Shiori's page transition (Mihon's
 /// shared axis) everywhere but Apple, which keeps Cupertino's and its edge
 /// swipe back. A MaterialPage and a MaterialPageRoute both follow it.
-Page transitionPage({required LocalKey key, required child}) {
-  return MaterialPage(key: key, child: child);
+Page transitionPage({required LocalKey key, required child, String? name}) {
+  return MaterialPage(key: key, name: name, child: child);
 }
 
 Route createRoute({required Widget page}) {

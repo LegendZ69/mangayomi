@@ -151,7 +151,7 @@ mixin AnimeMpvBridgeMixin<T extends riv.ConsumerStatefulWidget>
         if (text == null) break;
         final temp = mpvCustomButton.value;
         if (temp == null) break;
-        mpvCustomButton.value = temp..currentTitle = text;
+        mpvCustomButton.value = updatedCustomButton(temp, currentTitle: text);
         nativePlayer.setProperty("user-data/aniyomi/set_button_title", "");
         break;
       case "aniyomi/reset_button_title":
@@ -159,7 +159,10 @@ mixin AnimeMpvBridgeMixin<T extends riv.ConsumerStatefulWidget>
         if (text == null) break;
         final temp = mpvCustomButton.value;
         if (temp == null) break;
-        mpvCustomButton.value = temp..currentTitle = temp.button.title ?? "";
+        mpvCustomButton.value = updatedCustomButton(
+          temp,
+          currentTitle: temp.button.title ?? "",
+        );
         nativePlayer.setProperty("user-data/aniyomi/reset_button_title", "");
         break;
       case "aniyomi/toggle_button":
@@ -169,13 +172,16 @@ mixin AnimeMpvBridgeMixin<T extends riv.ConsumerStatefulWidget>
         if (temp == null) break;
         switch (text) {
           case "show":
-            mpvCustomButton.value = temp..visible = true;
+            mpvCustomButton.value = updatedCustomButton(temp, visible: true);
             break;
           case "hide":
-            mpvCustomButton.value = temp..visible = false;
+            mpvCustomButton.value = updatedCustomButton(temp, visible: false);
             break;
           case "toggle":
-            mpvCustomButton.value = temp..visible = !temp.visible;
+            mpvCustomButton.value = updatedCustomButton(
+              temp,
+              visible: !temp.visible,
+            );
             break;
         }
         nativePlayer.setProperty("user-data/aniyomi/toggle_button", "");
@@ -337,17 +343,23 @@ mixin AnimeMpvBridgeMixin<T extends riv.ConsumerStatefulWidget>
   Future<void> initCustomButton() async {
     if (!mpvUseMpvConfig) return;
     final customButtons = customButtonRepository.getAllSortedByPos();
-    if (customButtons.isEmpty) return;
+    final provider = StorageProvider();
+    if (customButtons.isEmpty) {
+      // The copy an older version left in scripts/ would still run the
+      // deleted buttons' code.
+      final dir = await provider.getMpvDirectory();
+      if (dir != null) await removeAutoLoadedCustomButtonsScript(dir);
+      return;
+    }
     final primaryButton =
         customButtons.firstWhereOrNull((e) => e.isFavourite ?? false) ??
         customButtons.first;
-    final provider = StorageProvider();
     if (!(await provider.requestPermission())) {
       return;
     }
     final dir = await provider.getMpvDirectory();
-    String scriptsDir = path.join(dir!.path, 'scripts');
-    final mpvFile = File('$scriptsDir/init_custom_buttons.lua');
+    await removeAutoLoadedCustomButtonsScript(dir!);
+    final mpvFile = customButtonsScriptFile(dir);
     final content = StringBuffer();
     content.writeln("""local lua_modules = mp.find_config_file('scripts')
 if lua_modules then
@@ -420,7 +432,7 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
 
   void onSubSpeedChanged() {
     final nativePlayer = mpvBridgePlayer.platform as NativePlayer;
-    final speed = double.tryParse(mpvSubSpeedController.text);
+    final speed = parseSubtitleSpeed(mpvSubSpeedController.text);
     if (speed != null) {
       final namePtr = "sub-speed".toNativeUtf8();
       final valuePtr = calloc<Double>(1)
@@ -445,17 +457,67 @@ mp.register_script_message('call_button_${button.id}_long', button${button.id}lo
       try {
         final subDir = await getApplicationDocumentsDirectory();
         final fontPath = path.join(subDir.path, 'subfont.ttf');
-        final data = await rootBundle.load('assets/fonts/subfont.ttf');
-        final bytes = data.buffer.asInt8List(
-          data.offsetInBytes,
-          data.lengthInBytes,
+        await copyBundledFont(
+          File(fontPath),
+          () => rootBundle.load('assets/fonts/subfont.ttf'),
         );
-        final fontFile = await File(fontPath).create(recursive: true);
-        await fontFile.writeAsBytes(bytes);
         final nativePlayer = mpvBridgePlayer.platform as NativePlayer;
         await nativePlayer.setProperty('sub-fonts-dir', subDir.path);
         await nativePlayer.setProperty('sub-font', 'Droid Sans Fallback');
       } catch (_) {}
     }
   }
+}
+
+/// A new instance each time: the button's [ValueNotifier] tells its
+/// listeners only when the value is another object.
+ActiveCustomButton updatedCustomButton(
+  ActiveCustomButton button, {
+  String? currentTitle,
+  bool? visible,
+}) => ActiveCustomButton(
+  currentTitle: currentTitle ?? button.currentTitle,
+  visible: visible ?? button.visible,
+  button: button.button,
+  onPress: button.onPress,
+  onLongPress: button.onLongPress,
+);
+
+/// The script generated for the custom buttons, loaded by each player. Kept
+/// out of scripts/, which mpv loads by itself at start: from there the
+/// previous player's copy ran as well, each press twice, and went on running
+/// buttons that had been deleted.
+File customButtonsScriptFile(Directory mpvDirectory) =>
+    File(path.join(mpvDirectory.path, 'init_custom_buttons.lua'));
+
+/// Removes the generated script older versions wrote into scripts/.
+Future<void> removeAutoLoadedCustomButtonsScript(Directory mpvDirectory) async {
+  final stale = File(
+    path.join(mpvDirectory.path, 'scripts', 'init_custom_buttons.lua'),
+  );
+  try {
+    if (await stale.exists()) await stale.delete();
+  } catch (e, s) {
+    recordError(e, stack: s, source: 'mpv_custom_buttons');
+  }
+}
+
+final Set<String> _fontsCopiedThisRun = {};
+
+/// Copies a bundled font to [target] once per app run, not before each
+/// playback: the subtitle font is 6 MB, and the media is opened only after.
+/// Once per run rather than only when missing, so that a file an earlier run
+/// left incomplete is written again.
+Future<void> copyBundledFont(
+  File target,
+  Future<ByteData> Function() load,
+) async {
+  if (_fontsCopiedThisRun.contains(target.path) && await target.exists()) {
+    return;
+  }
+  final data = await load();
+  final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  final file = await target.create(recursive: true);
+  await file.writeAsBytes(bytes);
+  _fontsCopiedThisRun.add(target.path);
 }

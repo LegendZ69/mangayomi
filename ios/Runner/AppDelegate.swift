@@ -24,6 +24,7 @@ import UniformTypeIdentifiers
   private var audioModeBeforeReading: AVAudioSession.Mode = .default
   private var audioOptionsBeforeReading: AVAudioSession.CategoryOptions = []
   private var settingVolume = false
+  private var pendingVolumeKeysRelease: DispatchWorkItem?
   // The screen's brightness before a reader set its own, given back on
   // "reset".
   private var brightnessBeforeReading: CGFloat?
@@ -38,9 +39,14 @@ import UniformTypeIdentifiers
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
 
+    // On a background queue, as on Android: Start creates the torrent client
+    // and checks DNS (up to two 5 s lookups offline), which would freeze the
+    // UI on the main thread.
     let mChannel = FlutterMethodChannel(
       name: "com.kodjodevf.mangayomi.libmtorrentserver",
-      binaryMessenger: messenger
+      binaryMessenger: messenger,
+      codec: FlutterStandardMethodCodec.sharedInstance(),
+      taskQueue: messenger.makeBackgroundTaskQueue?()
     )
     mChannel.setMethodCallHandler({
       (call: FlutterMethodCall, result: @escaping FlutterResult) -> Void in
@@ -49,11 +55,12 @@ import UniformTypeIdentifiers
         let args = call.arguments as? Dictionary<String, Any>
         let config = args?["config"] as? String
         var error: NSError?
-        let mPort = UnsafeMutablePointer<Int>.allocate(capacity: MemoryLayout<Int>.stride)
-        if LibmtorrentserverStart(config, mPort, &error) {
-          result(mPort.pointee)
+        var port = 0
+        if LibmtorrentserverStart(config, &port, &error) {
+          result(port)
         } else {
-          result(FlutterError(code: "ERROR", message: error.debugDescription, details: nil))
+          result(FlutterError(
+            code: "ERROR", message: error?.localizedDescription, details: nil))
         }
       default:
         result(FlutterMethodNotImplemented)
@@ -170,6 +177,12 @@ import UniformTypeIdentifiers
 
   private func enableVolumeKeys() {
     guard volumeObservation == nil else { return }
+    // A release still pending from a quick disable is done now, so the
+    // session as it was is read back below and nothing is taken away later.
+    if let pending = pendingVolumeKeysRelease {
+      pending.perform()
+      pending.cancel()
+    }
     let session = AVAudioSession.sharedInstance()
     // outputVolume only reports changes while the session is active. Ambient
     // and mixing, so nothing another app is playing is interrupted; the
@@ -207,16 +220,31 @@ import UniformTypeIdentifiers
     volumeObservation?.invalidate()
     volumeObservation = nil
     setSystemVolume(volumeBeforeReading)
-    if let category = audioCategoryBeforeReading {
-      try? AVAudioSession.sharedInstance().setCategory(
-        category, mode: audioModeBeforeReading, options: audioOptionsBeforeReading)
-      audioCategoryBeforeReading = nil
+    let category = audioCategoryBeforeReading
+    let mode = audioModeBeforeReading
+    let options = audioOptionsBeforeReading
+    audioCategoryBeforeReading = nil
+    // The view being let go, not whatever volumeView holds when this runs:
+    // a quick re-enable stores a new one that must stay.
+    let retired = volumeView
+    // Let the slider apply the volume before the view and the session go.
+    let release = DispatchWorkItem { [weak self] in
+      retired?.removeFromSuperview()
+      if let self, self.volumeView === retired {
+        self.volumeView = nil
+      }
+      self?.pendingVolumeKeysRelease = nil
+      let session = AVAudioSession.sharedInstance()
+      // Inactive first: the category before reading is usually not mixable,
+      // and set on the still active session it would stop the music another
+      // app is playing.
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      if let category {
+        try? session.setCategory(category, mode: mode, options: options)
+      }
     }
-    // Let the slider apply the volume before the view goes.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-      self?.volumeView?.removeFromSuperview()
-      self?.volumeView = nil
-    }
+    pendingVolumeKeysRelease = release
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: release)
   }
 
   /// Sets the system volume through the hidden volume view's slider; the
@@ -312,6 +340,8 @@ import UniformTypeIdentifiers
       return FlutterError(code: "not_directory", message: "The selected item is not a directory", details: url.path)
     }
 
+    // Picking the same folder again replaces the held URL; give its grant back.
+    activeSecurityScopedUrls[url.standardizedFileURL.path]?.stopAccessingSecurityScopedResource()
     activeSecurityScopedUrls[url.standardizedFileURL.path] = url
     if !accessed {
       NSLog("[LocalDirectoryAccess] selected directory did not grant security scope path=%@", url.path)
@@ -331,7 +361,9 @@ import UniformTypeIdentifiers
   private func listLocalDirectory(path: String) -> [[String: String]] {
     let access = securityScopedUrl(for: path)
     let url = access.url
-    let accessed = url.startAccessingSecurityScopedResource()
+    // A registered root is already being accessed for the session; starting
+    // it again on every scan would add a grant that is never given back.
+    let accessed = !access.keepAccessing && url.startAccessingSecurityScopedResource()
     defer {
       if accessed && !access.keepAccessing {
         url.stopAccessingSecurityScopedResource()
@@ -372,6 +404,10 @@ import UniformTypeIdentifiers
     if let key = longestMatchingPrefix(normalizedPath, in: bookmarks.keys),
        let bookmark = bookmarks[key],
        let rootUrl = resolveBookmark(bookmark) {
+      // Held for the session like a freshly picked root, started once here.
+      if !rootUrl.startAccessingSecurityScopedResource() {
+        NSLog("[LocalDirectoryAccess] bookmark did not grant security scope path=%@", rootUrl.path)
+      }
       activeSecurityScopedUrls[key] = rootUrl
       return (appendSuffix(from: key, to: normalizedPath, rootUrl: rootUrl), true)
     }

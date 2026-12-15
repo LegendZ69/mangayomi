@@ -1,6 +1,10 @@
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/modules/widgets/tracker_logo.dart';
+import 'package:mangayomi/modules/widgets/tv_pill.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/track.dart';
@@ -52,12 +56,19 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
     _init();
   }
 
+  /// Edits made on this card. The sync on open does not write what it
+  /// fetched over one made while it was asking.
+  int _edits = 0;
+
   Future<void> _init() async {
+    final edits = _edits;
     // Yield to microtask queue so initState completes before async work
     await Future(() {});
     try {
-      final findManga = await _notifier().findManga();
-      if (mounted && findManga != null) {
+      // A copy: the tracker fills in the track it is given, and this one may
+      // be edited while it answers.
+      final findManga = await _notifier(_copy(_track)).findManga();
+      if (mounted && findManga != null && edits == _edits) {
         ref
             .read(tracksProvider(syncId: widget.syncId).notifier)
             .updateTrackManga(findManga, widget.itemType);
@@ -78,14 +89,29 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
     ).notifier,
   );
 
+  static Track _copy(Track track) => Track.fromJson(track.toJson());
+
   /// Applies [change] and sends it to the tracker. A tracker that does not
   /// answer says so, rather than the card quietly showing what it did not
   /// keep.
   Future<void> _save(void Function(Track track) change) async {
-    change(_track);
+    _edits++;
+    final track = _track;
+    final before = _copy(track);
+    change(track);
     try {
-      await _notifier(_track).updateManga();
+      // Not on the card's ref: the sheet may be closed before the tracker
+      // answers, and the answer is still written.
+      await ref.read(trackerSyncProvider.notifier).send(track, widget.itemType);
     } catch (e, stack) {
+      // Back to what the tracker and the database still hold.
+      track
+        ..status = before.status
+        ..lastChapterRead = before.lastChapterRead
+        ..score = before.score
+        ..startedReadingDate = before.startedReadingDate
+        ..finishedReadingDate = before.finishedReadingDate;
+      if (mounted) setState(() {});
       toastError(e, stack: stack, source: 'tracker update');
     }
   }
@@ -337,6 +363,10 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
     final l10n = context.l10n;
     final total = _track.totalChapter ?? 0;
     var value = _track.lastChapterRead ?? 0;
+    // Progress can be past the known total (a source with fewer chapters
+    // than its last number): the wheel must still hold it, or it moves to
+    // the total and OK lowers the progress nobody picked.
+    final max = math.max(total > 0 ? total : 10000, value);
     // A wheel, not a list: the count runs to the thousands.
     final confirmed = await showDialog<bool>(
       context: context,
@@ -345,18 +375,42 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
             ? l10n.chapters
             : l10n.episodes,
         content: StatefulBuilder(
-          builder: (context, setState) => NumberPicker(
-            value: value,
-            minValue: 0,
-            maxValue: total > 0 ? total : 10000,
-            haptics: true,
-            textStyle: context.shiori.text.row.copyWith(
-              color: context.shiori.color.fgMuted,
+          // The wheel only scrolls: up and down step it from a remote or a
+          // keyboard, OK confirms. Arrow keys would otherwise only move the
+          // focus, and a TV could not change the progress here at all.
+          builder: (context, setState) => Focus(
+            autofocus: true,
+            onKeyEvent: (_, event) {
+              if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                return KeyEventResult.ignored;
+              }
+              final key = event.logicalKey;
+              if (event is KeyDownEvent && tvIsSelectKey(key)) {
+                Navigator.pop(dialogContext, true);
+                return KeyEventResult.handled;
+              }
+              final step = key == LogicalKeyboardKey.arrowDown
+                  ? 1
+                  : key == LogicalKeyboardKey.arrowUp
+                  ? -1
+                  : 0;
+              if (step == 0) return KeyEventResult.ignored;
+              setState(() => value = (value + step).clamp(0, max));
+              return KeyEventResult.handled;
+            },
+            child: NumberPicker(
+              value: value,
+              minValue: 0,
+              maxValue: max,
+              haptics: true,
+              textStyle: context.shiori.text.row.copyWith(
+                color: context.shiori.color.fgMuted,
+              ),
+              selectedTextStyle: context.shiori.text.seriesTitle.copyWith(
+                color: context.shiori.color.accentInk,
+              ),
+              onChanged: (v) => setState(() => value = v),
             ),
-            selectedTextStyle: context.shiori.text.seriesTitle.copyWith(
-              color: context.shiori.color.accentInk,
-            ),
-            onChanged: (v) => setState(() => value = v),
           ),
         ),
         actions: dialogCancelConfirmActions(
@@ -377,13 +431,8 @@ class _TrackerWidgetState extends ConsumerState<TrackerWidget> {
     if (trackSearch == null) return;
     try {
       await ref
-          .read(
-            trackStateProvider(
-              track: null,
-              itemType: widget.itemType,
-              widgetRef: ref,
-            ).notifier,
-          )
+          .read(trackerSyncProvider.notifier)
+          .trackState(null, widget.itemType)
           .setTrackSearch(trackSearch, widget.mangaId, widget.syncId);
     } catch (e, stack) {
       toastError(e, stack: stack, source: 'tracker match');

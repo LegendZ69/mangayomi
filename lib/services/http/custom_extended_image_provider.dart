@@ -12,7 +12,10 @@ import 'package:flutter/widgets.dart';
 import 'package:http_client_helper/http_client_helper.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
+import 'package:mangayomi/services/http/loopback_cover_recovery.dart';
 import 'package:mangayomi/services/http/m_client.dart';
+import 'package:mangayomi/services/m_extension_server.dart';
 import 'package:mangayomi/utils/avif.dart';
 import 'package:path/path.dart';
 import 'package:extended_image_library/src/network/extended_network_image_provider.dart'
@@ -120,6 +123,18 @@ class _CacheManager {
   }
 }
 
+/// A download that brought no image bytes, and why. Thrown, where a bare
+/// null used to be answered, so the error an image finally fails with can
+/// name the cause (a status code, a timeout) instead of only "failed".
+class _DownloadFailure implements Exception {
+  _DownloadFailure(this.cause);
+
+  final Object cause;
+
+  @override
+  String toString() => cause.toString();
+}
+
 class CustomExtendedNetworkImageProvider
     extends ImageProvider<image_provider.ExtendedNetworkImageProvider>
     with ExtendedImageProvider<image_provider.ExtendedNetworkImageProvider>
@@ -139,14 +154,40 @@ class CustomExtendedNetworkImageProvider
   /// disk cache entry across app restarts.
   static String normalizeCacheUrl(String rawUrl) {
     final uri = Uri.tryParse(rawUrl);
-    if (uri != null &&
-        (uri.host == '127.0.0.1' ||
-            uri.host == 'localhost' ||
-            uri.host == '::1') &&
-        uri.path.startsWith('/image/')) {
+    if (uri != null && isLoopbackProxyUrl(uri)) {
       return 'http://127.0.0.1${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
     }
     return rawUrl;
+  }
+
+  /// Rewrites a stale loopback extension-server proxy URL
+  /// (`http://127.0.0.1:<oldPort>/image/<token>`) to the currently configured
+  /// local extension server port so deterministic tokens already registered on
+  /// the running server succeed without hitting a dead port.
+  static Uri resolveLoopbackUri(Uri uri) {
+    if (!isLoopbackProxyUrl(uri)) return uri;
+    final rawServer = settingsRepository.currentIfReady?.androidProxyServer
+        ?.trim();
+    if (rawServer == null || rawServer.isEmpty) return uri;
+    final server = Uri.tryParse(rawServer);
+    if (server == null || !server.hasPort || server.port <= 0) return uri;
+    final isLoopbackServer =
+        server.host == '127.0.0.1' ||
+        server.host == 'localhost' ||
+        server.host == '::1';
+    if (!isLoopbackServer || server.port == uri.port) return uri;
+    return uri.replace(
+      scheme: server.scheme,
+      host: server.host,
+      port: server.port,
+    );
+  }
+
+  /// Clears any recent-failure cooldown recorded for [url], allowing the next
+  /// load to retry immediately (e.g. after [LoopbackCoverRecovery] caches it).
+  static void clearFailureMemo(String url) {
+    _failedUntil.remove(keyToMd5(normalizeCacheUrl(url)));
+    ImageLoadFailures.clear(url);
   }
 
   /// Decode Base64 or URL-encoded data URI (e.g. data:image/gif;base64,...)
@@ -295,6 +336,8 @@ class CustomExtendedNetworkImageProvider
     bool includeLive = true,
   }) async {
     final String md5Key = cacheKey ?? keyToMd5(normalizeCacheUrl(url));
+    // An eviction asks for a fresh load: a recent failure must not answer it.
+    _failedUntil.remove(md5Key);
     try {
       final Directory cacheImagesDirectory = await StorageProvider()
           .createCacheDirectory(imageCacheFolderName);
@@ -357,26 +400,48 @@ class CustomExtendedNetworkImageProvider
     // Kept so the final error, if any, says why instead of just "failed" —
     // both attempts below were previously swallowing the real exception.
     Object? lastError;
+    // Whether the network has been asked during this load and brought no
+    // usable image: it is not asked a second time.
+    bool networkFailed = false;
     if (cache) {
+      Uint8List? data;
+      bool downloaded = false;
       try {
-        final Uint8List? data = await _loadCache(key, chunkEvents, md5Key);
+        data = await _loadCache(
+          key,
+          chunkEvents,
+          md5Key,
+          onDownload: () => downloaded = true,
+        );
         if (data != null) {
           result = await instantiateImageCodec(data, decode);
         }
+      } on _DownloadFailure catch (e) {
+        networkFailed = true;
+        lastError = e.cause;
       } catch (e) {
         lastError = e;
         if (kDebugMode) {
           print(e);
         }
+        if (data != null) {
+          // Bytes that do not decode (a truncated download, an error page
+          // answered with 200) must not stay cached: nothing else replaces
+          // the file before it expires, so every later load would decode it,
+          // fail and download again.
+          await _deleteCacheFile(md5Key);
+          // Fresh from the network and still no image: the same request
+          // again would only bring the same bytes.
+          networkFailed = downloaded;
+        }
       }
     }
 
-    // Without a cache file the cache path has already asked the network,
-    // and a failed download comes back as null rather than an error: asking
-    // again would only make a dead host take twice as long to give up. The
-    // network is tried here when there is no cache, or when the cache path
-    // itself failed (an unreadable file, a corrupt image).
-    if (result == null && (!cache || lastError != null)) {
+    // Without a cache file the cache path has already asked the network:
+    // asking again would only make a dead host take twice as long to give
+    // up. The network is tried here when there is no cache, or when the cache
+    // path itself failed (an unreadable file, a corrupt image).
+    if (result == null && !networkFailed && (!cache || lastError != null)) {
       try {
         final Uint8List? data = await _loadNetworkWithDeduplication(
           key,
@@ -385,7 +450,13 @@ class CustomExtendedNetworkImageProvider
         );
         if (data != null) {
           result = await instantiateImageCodec(data, decode);
+          // Only the cache path stores what it downloads, and it is what
+          // just failed: store the good copy here, or the next load starts
+          // over from the network.
+          if (cache) await _writeCacheFile(md5Key, data);
         }
+      } on _DownloadFailure catch (e) {
+        lastError = e.cause;
       } catch (e) {
         lastError = e;
         if (kDebugMode) {
@@ -396,8 +467,17 @@ class CustomExtendedNetworkImageProvider
 
     //Failed to load
     if (result == null) {
-      if (timeLimit != null) {
-        _failedUntil[md5Key] = DateTime.now().add(_failureMemo);
+      final parsedUrl = Uri.tryParse(key.url);
+      final isLoopback = parsedUrl != null && isLoopbackProxyUrl(parsedUrl);
+      if (timeLimit != null || isLoopback) {
+        final now = DateTime.now();
+        // An entry is otherwise only dropped when the same image is asked
+        // for again, so the ones never asked for again piled up.
+        _failedUntil.removeWhere((_, until) => !now.isBefore(until));
+        _failedUntil[md5Key] = now.add(_failureMemo);
+      }
+      if (isLoopback) {
+        LoopbackCoverRecovery.onLoopbackLoadFailed(key.url);
       }
       //result = await ui.instantiateImageCodec(kTransparentImage);
       return Future<ui.Codec>.error(
@@ -430,20 +510,51 @@ class CustomExtendedNetworkImageProvider
     }
   }
 
+  Future<File> _cacheFile(String md5Key) async {
+    final Directory cacheImagesDirectory = await StorageProvider()
+        .createCacheDirectory(imageCacheFolderName);
+    return File(join(cacheImagesDirectory.path, md5Key));
+  }
+
+  Future<void> _deleteCacheFile(String md5Key) async {
+    try {
+      final File cacheFile = await _cacheFile(md5Key);
+      if (await cacheFile.exists()) {
+        await cacheFile.delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _writeCacheFile(String md5Key, Uint8List data) async {
+    try {
+      final File cacheFile = await _cacheFile(md5Key);
+      await cacheFile.writeAsBytes(data);
+      _CacheManager.evictOldestIfNeededThrottled(cacheFile.parent);
+    } catch (_) {}
+  }
+
   /// Get the image from cache folder with in-flight deduplication.
+  /// [onDownload] is called when the bytes come from the network instead.
   Future<Uint8List?> _loadCache(
     CustomExtendedNetworkImageProvider key,
     StreamController<ImageChunkEvent>? chunkEvents,
-    String md5Key,
-  ) async {
+    String md5Key, {
+    void Function()? onDownload,
+  }) async {
     final Directory cacheImagesDirectory = await StorageProvider()
         .createCacheDirectory(imageCacheFolderName);
     Uint8List? data;
     final File cacheFile = File(join(cacheImagesDirectory.path, md5Key));
 
+    final parsedUrl = Uri.tryParse(key.url);
+    final isLoopback = parsedUrl != null && isLoopbackProxyUrl(parsedUrl);
+
     // exist, try to find cache image file
     if (await cacheFile.exists()) {
-      if (key.cacheMaxAge != null) {
+      // Loopback proxy tokens live only in the running extension server's
+      // memory, so deleting a valid cached file because of cacheMaxAge would
+      // destroy the only copy of a cover after a restart.
+      if (key.cacheMaxAge != null && !isLoopback) {
         final DateTime now = DateTime.now();
         final DateTime lastModified = await cacheFile.lastModified();
         if (now.difference(lastModified) > key.cacheMaxAge!) {
@@ -469,6 +580,7 @@ class CustomExtendedNetworkImageProvider
 
     // load from network with in-flight request coalescing
     if (data == null) {
+      onDownload?.call();
       final existingRequest = _inFlightRequests[md5Key];
       if (existingRequest != null) {
         return await existingRequest;
@@ -504,12 +616,32 @@ class CustomExtendedNetworkImageProvider
     if (key.url.startsWith('data:')) {
       return tryDecodeDataUri(key.url);
     }
+    Uri target = Uri.tryParse(key.url) ?? Uri();
     try {
       final Uri resolved = Uri.base.resolve(key.url);
-      final StreamedResponse? response = await _tryGetResponse(resolved);
+      target = resolved;
+      if (isLoopbackProxyUrl(target)) {
+        if (MExtensionServerPlatform.phase.value ==
+            ExtensionServerPhase.starting) {
+          await MExtensionServerPlatform.waitForStartup();
+        }
+        target = resolveLoopbackUri(target);
+      }
+      final StreamedResponse? response = await _tryGetResponse(target);
 
       if (response == null || response.statusCode != HttpStatus.ok) {
-        return null;
+        // The extension server's proxy says why in a line of plain text: a
+        // token it no longer knows, or the source's own answer. Another
+        // host's body would only be an HTML error page.
+        final failure = classifyImageFailure(
+          target,
+          status: response?.statusCode,
+          body: response != null && isLoopbackProxyUrl(target)
+              ? await _readHead(response)
+              : null,
+        );
+        ImageLoadFailures.record(key.url, failure);
+        throw _DownloadFailure(failure);
       }
 
       final int total = response.contentLength ?? 0;
@@ -519,12 +651,16 @@ class CustomExtendedNetworkImageProvider
       await for (final chunk in response.stream) {
         bytesBuilder.add(chunk);
         received += chunk.length;
-        chunkEvents?.add(
-          ImageChunkEvent(
-            cumulativeBytesLoaded: received,
-            expectedTotalBytes: total > 0 ? total : null,
-          ),
-        );
+        // Closed by the first of two attempts in one load; adding to it
+        // then threw, which failed the second download whatever it brought.
+        if (chunkEvents != null && !chunkEvents.isClosed) {
+          chunkEvents.add(
+            ImageChunkEvent(
+              cumulativeBytesLoaded: received,
+              expectedTotalBytes: total > 0 ? total : null,
+            ),
+          );
+        }
       }
 
       final Uint8List bytes = bytesBuilder.takeBytes();
@@ -534,20 +670,43 @@ class CustomExtendedNetworkImageProvider
         );
       }
 
+      ImageLoadFailures.clear(key.url);
       return bytes;
     } on OperationCanceledError catch (_) {
       if (kDebugMode) {
         print('User cancel request $url.');
       }
       return Future<Uint8List>.error(StateError('User cancel request $url.'));
+    } on _DownloadFailure {
+      rethrow;
     } catch (e) {
       if (kDebugMode) {
         print(e);
       }
+      final failure = classifyImageFailure(target, error: e);
+      ImageLoadFailures.record(key.url, failure);
+      throw _DownloadFailure(failure);
     } finally {
       await chunkEvents?.close();
     }
-    return null;
+  }
+
+  /// The first bytes of [response]'s body as text, for the extension
+  /// server's message; empty when it does not come quickly.
+  static Future<String> _readHead(StreamedResponse response) async {
+    final bytes = <int>[];
+    try {
+      await for (final chunk in response.stream.timeout(
+        const Duration(seconds: 2),
+      )) {
+        bytes.addAll(chunk);
+        if (bytes.length >= ImageLoadFailure.maxDetailLength) break;
+      }
+    } catch (_) {}
+    return utf8.decode(
+      bytes.take(ImageLoadFailure.maxDetailLength).toList(),
+      allowMalformed: true,
+    );
   }
 
   Future<StreamedResponse> _getResponse(Uri resolved) async {
@@ -568,7 +727,7 @@ class CustomExtendedNetworkImageProvider
       showCloudFlareError: showCloudFlareError,
     ).send(request);
 
-    if (response.statusCode != HttpStatus.ok) {
+    if (response.statusCode != HttpStatus.ok && !isLoopbackProxyUrl(resolved)) {
       final retryRequest = Request('GET', resolved);
       retryRequest.headers.addAll(optimizedHeaders);
       final res = await MClient.init(
@@ -597,6 +756,11 @@ class CustomExtendedNetworkImageProvider
           timeLimit == null ? response : response.timeout(timeLimit!),
         );
       } catch (e) {
+        if (isLoopbackProxyUrl(resolved) &&
+            classifyImageFailure(resolved, error: e).kind ==
+                ImageFailureKind.serverUnreachable) {
+          rethrow;
+        }
         attempt++;
         if (attempt >= retries) {
           rethrow;
@@ -671,11 +835,16 @@ class CustomExtendedNetworkImageProvider
 
     final String uId = cacheKey ?? keyToMd5(normalizeCacheUrl(url));
 
-    if (cache) {
-      return await _loadCache(this, chunkEvents, uId);
-    }
+    try {
+      if (cache) {
+        return await _loadCache(this, chunkEvents, uId);
+      }
 
-    return await _loadNetworkWithDeduplication(this, chunkEvents, uId);
+      return await _loadNetworkWithDeduplication(this, chunkEvents, uId);
+    } on _DownloadFailure {
+      // No data is this method's answer to a failed download.
+      return null;
+    }
   }
 
   @override

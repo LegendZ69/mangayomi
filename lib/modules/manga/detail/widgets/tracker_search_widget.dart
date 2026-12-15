@@ -50,7 +50,14 @@ class _TrackerWidgetSearchState extends ConsumerState<TrackerWidgetSearch> {
     super.dispose();
   }
 
+  // The latest search's number. A reply is kept only while no later search
+  // has started: the slow first one, on the full source title, used to land
+  // after a quicker resubmitted one and replace its results.
+  int _searchId = 0;
+
   Future<void> _search() async {
+    if (!mounted) return;
+    final id = ++_searchId;
     setState(() {
       _loading = true;
       _error = null;
@@ -65,8 +72,10 @@ class _TrackerWidgetSearchState extends ConsumerState<TrackerWidgetSearch> {
             ).notifier,
           )
           .search(_controller.text.trim());
+      if (id != _searchId) return;
       _results = results ?? [];
     } catch (e) {
+      if (id != _searchId) return;
       _error = e.toString();
     }
     if (mounted) setState(() => _loading = false);

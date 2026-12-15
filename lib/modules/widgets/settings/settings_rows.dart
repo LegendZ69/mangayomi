@@ -158,6 +158,7 @@ class SettingsStepperRow extends StatelessWidget {
   final VoidCallback onIncrement;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
+  final FocusNode? focusNode;
 
   const SettingsStepperRow({
     super.key,
@@ -170,6 +171,7 @@ class SettingsStepperRow extends StatelessWidget {
     required this.onIncrement,
     this.onChanged,
     this.onSubmitted,
+    this.focusNode,
   }) : assert(
          value != null || controller != null,
          'Must provide value or controller',
@@ -213,6 +215,7 @@ class SettingsStepperRow extends StatelessWidget {
                     width: 78,
                     child: TextField(
                       controller: controller,
+                      focusNode: focusNode,
                       keyboardType: keyboardType,
                       textAlign: TextAlign.center,
                       cursorHeight: 14,
@@ -236,6 +239,10 @@ class SettingsStepperRow extends StatelessWidget {
                       ),
                       onChanged: onChanged,
                       onSubmitted: onSubmitted,
+                      // A touch elsewhere ends the edit on a phone too: the
+                      // iPhone's number pads have no key to close them.
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
                     ),
                   )
                 else

@@ -104,7 +104,8 @@ class _TabbedSheetState extends State<_TabbedSheet>
   bool _settled = false;
 
   void _measured(int index, double height) {
-    if (_heights[index] == height) return;
+    // Reported a frame late, so the sheet may have closed in between.
+    if (!mounted || _heights[index] == height) return;
     setState(() => _heights[index] = height);
     if (!_settled) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -256,10 +257,21 @@ class _TabbedSheetState extends State<_TabbedSheet>
       child: TabBarView(
         controller: _controller,
         children: [
-          for (final child in widget.children)
+          // The page on show is measured too. It is a separate copy of the
+          // tab from the one off screen, with its own State, so a tab that
+          // grows from a setState of its own (the novel reader's mode) only
+          // grows here. Laid out after the off-screen copy, its height is the
+          // one that lands last; the off-screen one still sizes the tabs not
+          // yet shown.
+          for (final (i, child) in widget.children.indexed)
             SingleChildScrollView(
-              padding: EdgeInsets.only(bottom: overlap),
-              child: child,
+              child: _MeasureHeight(
+                onHeight: (h) => _measured(i, h),
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: overlap),
+                  child: child,
+                ),
+              ),
             ),
         ],
       ),

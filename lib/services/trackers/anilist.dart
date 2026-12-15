@@ -562,12 +562,18 @@ class Anilist extends _$Anilist implements BaseTracker {
       final date = DateTime(year, month, day);
       return date.millisecondsSinceEpoch;
     } catch (_) {
-      return DateTime(1970, 01, 01).millisecondsSinceEpoch;
+      // No date: 0, what the tracker card and the other trackers read as
+      // unset. Local 1970-01-01 is 0 only in UTC.
+      return 0;
     }
   }
 
   Map<String, dynamic> createDate(int dateValue) {
-    if (dateValue == 0) {
+    // The local 1970-01-01 older versions stored for "no date" is unset too,
+    // or it is written to the list entry as a real date. It is up to 14 hours
+    // either side of 0, by the zone it was stored in, and a synced track can
+    // come from another zone: anything within a day of 0 is that placeholder.
+    if (dateValue < Duration.millisecondsPerDay) {
       return {"year": null, "month": null, "day": null};
     }
 

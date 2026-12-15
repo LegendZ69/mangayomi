@@ -100,36 +100,46 @@ class _SourcesScreenState extends ConsumerState<SourcesScreen> {
               .where((e) => showNSFW || !(e.isNsfw ?? false))
               .toList();
           if (sources.isEmpty) {
-            return Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const ExtensionServerWarningBanner(),
-                ShioriEmptyState(
-                  icon: Symbols.extension_rounded,
-                  title: context.l10n.no_sources_installed,
-                  compact: true,
-                  actionLabel: context.l10n.show_extensions,
-                  onAction: () {
-                    final extensionIndex = widget.tabs.indexWhere(
-                      (t) =>
-                          t.type == widget.itemType &&
-                          t.kind == BrowseTabKind.extensions,
-                    );
-                    if (extensionIndex != -1) {
-                      widget.tabIndex(extensionIndex);
-                    }
-                  },
-                ),
-                ShioriSectionHeader(title: l10n.other, overline: true),
-                SourceListTile(
-                  source: Source(
-                    name: "local",
-                    lang: "",
-                    itemType: widget.itemType,
+            // Centred while it fits, scrollable when it does not: a phone in
+            // landscape or a short window cut off the top and the local
+            // source, with no way to reach them.
+            return LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const ExtensionServerWarningBanner(),
+                      ShioriEmptyState(
+                        icon: Symbols.extension_rounded,
+                        title: context.l10n.no_sources_installed,
+                        compact: true,
+                        actionLabel: context.l10n.show_extensions,
+                        onAction: () {
+                          final extensionIndex = widget.tabs.indexWhere(
+                            (t) =>
+                                t.type == widget.itemType &&
+                                t.kind == BrowseTabKind.extensions,
+                          );
+                          if (extensionIndex != -1) {
+                            widget.tabIndex(extensionIndex);
+                          }
+                        },
+                      ),
+                      ShioriSectionHeader(title: l10n.other, overline: true),
+                      SourceListTile(
+                        source: Source(
+                          name: "local",
+                          lang: "",
+                          itemType: widget.itemType,
+                        ),
+                        itemType: widget.itemType,
+                      ),
+                    ],
                   ),
-                  itemType: widget.itemType,
                 ),
-              ],
+              ),
             );
           }
           final lastUsedEntries = sources.where((e) => e.lastUsed!).toList();

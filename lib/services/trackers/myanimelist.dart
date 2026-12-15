@@ -22,6 +22,25 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 part 'myanimelist.g.dart';
 
+/// A start or finish date from a MyAnimeList list entry, in milliseconds.
+///
+/// MAL lets the day, or the month and the day, be left blank, and then
+/// answers `2021-05` or `2021`, which threw here: after a PUT that had
+/// already reached MAL, and for the whole "Continue reading" shelf. Such a
+/// date is read as unset rather than as the 1st, which an update would then
+/// have written back over the partial date on MAL.
+int? malListDate(String? isoDate) {
+  if (isoDate == null) return null;
+  try {
+    return DateFormat(
+      'yyyy-MM-dd',
+      'en_US',
+    ).parseStrict(isoDate).millisecondsSinceEpoch;
+  } on FormatException {
+    return null;
+  }
+}
+
 @riverpod
 class MyAnimeList extends _$MyAnimeList
     with ExpiringOAuthTracker
@@ -77,8 +96,25 @@ class MyAnimeList extends _$MyAnimeList
   String get trackerName => "MyAnimeList";
 
   @override
-  Future<void> saveRefreshedOAuth(OAuth oAuth) async =>
-      _saveOAuth(await _getUserName(oAuth.accessToken!), oAuth);
+  Future<void> saveRefreshedOAuth(OAuth oAuth) async {
+    TrackerAccount user;
+    try {
+      user = await _getUserName(oAuth.accessToken!);
+    } catch (_) {
+      // The new token is issued already, and the refresh token it replaced
+      // may be spent: dropping it over a failed name lookup would sign the
+      // account out at the next expiry. The stored account is still right.
+      final stored = widgetRef.read(tracksProvider(syncId: syncId));
+      final username = stored?.username;
+      if (username == null) rethrow;
+      user = TrackerAccount(
+        id: username,
+        name: stored!.displayName,
+        avatarUrl: stored.avatarUrl,
+      );
+    }
+    _saveOAuth(user, oAuth);
+  }
 
   @override
   Future<OAuth?> refreshOAuth(OAuth oldOAuth) async {
@@ -244,7 +280,10 @@ class MyAnimeList extends _$MyAnimeList
               startDate: node["start_date"] ?? "",
               publishingType: clean(node["media_type"].toString()),
               publishingStatus: clean(node["status"].toString()),
-              trackingUrl: "https://myanimelist.net/$item/${node["id"]}",
+              // The series' page: [item] is the list's path, and
+              // myanimelist.net/mangalist/<id> is a user's list.
+              trackingUrl:
+                  "https://myanimelist.net/${isManga ? "manga" : "anime"}/${node["id"]}",
               startedReadingDate: _parseDate(listStatus["start_date"]),
               finishedReadingDate: _parseDate(listStatus["finish_date"]),
               lastChapterRead:
@@ -391,12 +430,7 @@ class MyAnimeList extends _$MyAnimeList
     return track;
   }
 
-  int? _parseDate(String? isoDate) {
-    if (isoDate == null) return null;
-
-    final date = DateFormat('yyyy-MM-dd', 'en_US').parse(isoDate);
-    return date.millisecondsSinceEpoch;
-  }
+  int? _parseDate(String? isoDate) => malListDate(isoDate);
 
   @override
   Future<Track> update(Track track, bool isManga) async {
@@ -420,17 +454,17 @@ class MyAnimeList extends _$MyAnimeList
       if ((track.finishedReadingDate ?? 0) > 0)
         'finish_date': _convertToIsoDate(track.finishedReadingDate),
     };
-    final request = Request(
-      'PUT',
+    // Through the tracker's own client, as every other MAL call is: a bare
+    // Client() per update was never closed and skipped its interceptors.
+    final response = await http.put(
       Uri.parse(
         '$_baseApiUrl/${isManga ? "manga" : "anime"}'
         '/${track.mediaId}/my_list_status',
       ),
+      headers: {'Authorization': 'Bearer $accessToken'},
+      body: formBody,
     );
-    request.bodyFields = formBody;
-    request.headers.addAll({'Authorization': 'Bearer $accessToken'});
-    final response = await Client().send(request);
-    final bodyStr = await response.stream.bytesToString();
+    final bodyStr = utf8.decode(response.bodyBytes);
     if (response.statusCode != 200) {
       AppLogger.log(
         "MAL update failed (${response.statusCode}): $bodyStr",

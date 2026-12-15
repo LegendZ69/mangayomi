@@ -46,12 +46,20 @@ class _PairingInviteDialogState extends ConsumerState<_PairingInviteDialog> {
     final pending = state.pending;
     final invite = state.invite;
 
-    // The invite is spent once a device was let in or turned down.
+    // The invite is spent once a device was let in or turned down. Only
+    // while this dialog is still the top route: closed by Cancel or Back,
+    // its closePairing() clears the invite during the exit animation, and a
+    // second pop then took the Device sync screen below with it.
     ref.listen(syncHostControllerProvider.select((s) => s.invite), (
       before,
       after,
     ) {
-      if (before != null && after == null && mounted) Navigator.pop(context);
+      if (before != null &&
+          after == null &&
+          mounted &&
+          (ModalRoute.isCurrentOf(context) ?? false)) {
+        Navigator.pop(context);
+      }
     });
 
     if (pending != null) {

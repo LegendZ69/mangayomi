@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
@@ -291,6 +292,9 @@ class _TvAnimeDetailViewState extends ConsumerState<TvAnimeDetailView> {
         ? DateTime.now().millisecondsSinceEpoch
         : 0;
     mangaRepository.save(model);
+    if (!model.favorite!) {
+      unawaited(cleanupEmptyDownloadDirectoryForManga(model));
+    }
     setState(() {});
   }
 
@@ -314,10 +318,12 @@ class _TvAnimeDetailViewState extends ConsumerState<TvAnimeDetailView> {
       installedOnly: true,
     );
     if (source == null || manga.link == null) return;
+    final url = sourcePageUrl(source.baseUrl, manga.link!);
+    if (url == null) return;
     context.push(
       '/mangawebview',
       extra: {
-        'url': '${source.baseUrl}${manga.link!.getUrlWithoutDomain}',
+        'url': url,
         'sourceId': source.id.toString(),
         'title': manga.name!,
       },

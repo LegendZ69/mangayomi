@@ -134,6 +134,8 @@ dependency_overrides:
       url: https://github.com/kodjodevf/plus_plugins.git
       path: packages/device_info_plus/device_info_plus
       ref: main
+  extended_image_library:
+    path: packages/extended_image_library
 
 dev_dependencies:
   flutter_test:

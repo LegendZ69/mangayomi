@@ -103,27 +103,28 @@ class SortChapterState extends _$SortChapterState {
         SortChapter(mangaId: mangaId, index: 1, reverse: false);
   }
 
-  void update(bool reverse, int index) {
+  Future<void> update(bool reverse, int index) async {
     var value = SortChapter()
       ..index = index
       ..mangaId = mangaId
       ..reverse = state.index == index ? !reverse : reverse;
-    final settings = settingsRepository.current;
-    List<SortChapter>? sortChapterList = [];
-    for (var sortChapter in settings.sortChapterList!) {
-      if (sortChapter.mangaId != mangaId) {
-        sortChapterList.add(sortChapter);
-      }
-    }
-    sortChapterList.add(value);
-    settingsRepository.save(settings..sortChapterList = sortChapterList);
-
+    // Edited inside the write, on the list as it is then (still null on a
+    // fresh database), and the state set once it is stored: the chapter list
+    // reads the sort back from settings.
+    await settingsRepository.update(
+      (s) => s.sortChapterList = [
+        for (final sortChapter in s.sortChapterList ?? const <SortChapter>[])
+          if (sortChapter.mangaId != mangaId) sortChapter,
+        value,
+      ],
+    );
+    if (!ref.mounted) return;
     state = value;
   }
 
-  void set(int index) {
+  Future<void> set(int index) {
     final reverse = isReverse();
-    update(reverse, index);
+    return update(reverse, index);
   }
 
   bool isReverse() {
@@ -155,11 +156,13 @@ class ChapterFilterDownloadedState extends _$ChapterFilterDownloadedState
       ChapterFilterDownloaded(mangaId: mangaId, type: type);
 
   @override
-  void persist(List<ChapterFilterDownloaded> updated) {
-    settingsRepository.save(
-      settingsRepository.current..chapterFilterDownloadedList = updated,
-    );
-  }
+  Future<void> persist(
+    List<ChapterFilterDownloaded> Function(List<ChapterFilterDownloaded>) edit,
+  ) => settingsRepository.update(
+    (s) => s.chapterFilterDownloadedList = edit(
+      s.chapterFilterDownloadedList ?? [],
+    ),
+  );
 }
 
 @riverpod
@@ -186,11 +189,11 @@ class ChapterFilterUnreadState extends _$ChapterFilterUnreadState
       ChapterFilterUnread(mangaId: mangaId, type: type);
 
   @override
-  void persist(List<ChapterFilterUnread> updated) {
-    settingsRepository.save(
-      settingsRepository.current..chapterFilterUnreadList = updated,
-    );
-  }
+  Future<void> persist(
+    List<ChapterFilterUnread> Function(List<ChapterFilterUnread>) edit,
+  ) => settingsRepository.update(
+    (s) => s.chapterFilterUnreadList = edit(s.chapterFilterUnreadList ?? []),
+  );
 }
 
 @riverpod
@@ -217,11 +220,13 @@ class ChapterFilterBookmarkedState extends _$ChapterFilterBookmarkedState
       ChapterFilterBookmarked(mangaId: mangaId, type: type);
 
   @override
-  void persist(List<ChapterFilterBookmarked> updated) {
-    settingsRepository.save(
-      settingsRepository.current..chapterFilterBookmarkedList = updated,
-    );
-  }
+  Future<void> persist(
+    List<ChapterFilterBookmarked> Function(List<ChapterFilterBookmarked>) edit,
+  ) => settingsRepository.update(
+    (s) => s.chapterFilterBookmarkedList = edit(
+      s.chapterFilterBookmarkedList ?? [],
+    ),
+  );
 }
 
 @riverpod
@@ -342,22 +347,23 @@ class ScanlatorsFilterState extends _$ScanlatorsFilterState {
     return scanlators;
   }
 
-  void set(List<String> filterScanlators) async {
-    final settings = settingsRepository.current;
+  Future<void> set(List<String> filterScanlators) async {
     var value = FilterScanlator()
       ..scanlators = filterScanlators
       ..mangaId = manga.id;
-    List<FilterScanlator>? filterScanlatorList = [];
-    for (var filterScanlator in settings.filterScanlatorList ?? []) {
-      if (filterScanlator.mangaId != manga.id) {
-        filterScanlatorList.add(filterScanlator);
-      }
-    }
-    filterScanlatorList.add(value);
-    settingsRepository.save(
-      settings..filterScanlatorList = filterScanlatorList,
+    await settingsRepository.update(
+      (s) => s.filterScanlatorList = [
+        for (final filterScanlator
+            in s.filterScanlatorList ?? const <FilterScanlator>[])
+          if (filterScanlator.mangaId != manga.id) filterScanlator,
+        value,
+      ],
     );
-    state = (_getScanlators(), _getFilterScanlator()!, filterScanlators);
+    if (!ref.mounted) return;
+    // The state is what was just stored. Read back from the database it was
+    // the value before the queued write (or null, and a throw, for a series
+    // filtered for the first time).
+    state = (_getScanlators(), filterScanlators, filterScanlators);
   }
 
   List<String>? _getFilterScanlator() {

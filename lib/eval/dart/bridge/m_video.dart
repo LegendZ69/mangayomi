@@ -13,8 +13,13 @@ class MVideoBridge {
           positionalArgs.get<String?>(1) ?? '',
           positionalArgs.get<String?>(2) ?? '',
           headers: namedArgs.get<Map?>('headers')?.cast(),
-          subtitles: namedArgs.get<List<Track>?>('subtitles'),
-          audios: namedArgs.get<List<Track>?>('audios'),
+          // A list built by the script is a List<Object?>, never a
+          // List<Track>, so a plain cast refuses even an empty one.
+          subtitles: asBridgedList<Track>(
+            namedArgs['subtitles'],
+            'MVideo.subtitles',
+          ),
+          audios: asBridgedList<Track>(namedArgs['audios'], 'MVideo.audios'),
         );
       },
     },

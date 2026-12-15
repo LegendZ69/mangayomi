@@ -20,12 +20,10 @@ class CategoryRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Category? getByClientId(int clientId) => isar.categorys
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  // Indexed, as in ChapterRepository.getByClientId.
+  Category? getByClientId(int clientId) =>
+      isar.categorys.where().clientIdEqualTo(clientId).findFirstSync() ??
+      isar.categorys.getSync(clientId);
 
   // Async twin, for callers already inside an async writeTxn/writeTransactionAsync
   // — Isar rejects a sync findAllSync() call from inside an async transaction.
@@ -55,11 +53,17 @@ class CategoryRepository {
       .forItemTypeEqualTo(itemType)
       .watch(fireImmediately: true);
 
-  Future<void> setHidden(Category category, bool hidden) => dbWriteQueue.run(
-    () {
-      isar.writeTxnSync(() => isar.categorys.putSync(category..hide = hidden));
-    },
-  );
+  // Stamped like save(): a category hidden on the TV is hidden everywhere.
+  Future<void> setHidden(Category category, bool hidden) =>
+      dbWriteQueue.run(() {
+        isar.writeTxnSync(
+          () => isar.categorys.putSync(
+            category
+              ..hide = hidden
+              ..updatedAt = DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      });
 
   // Stamps updatedAt for callers that just want to persist a mutated Category
   // they already hold, without setting the timestamp themselves.
@@ -74,22 +78,15 @@ class CategoryRepository {
     () => isar.writeTxn(() => isar.categorys.putAll(categories)),
   );
 
-  // Uncategorizes every manga that had this category, then deletes it.
+  // Uncategorizes every manga that had this category, then deletes it. The
+  // series are stamped: what they are in changed, and is synced with them.
   Future<void> remove(Category category) => dbWriteQueue.run(
-    () => isar.writeTxn(() async {
-      final items = await isar.mangas
-          .filter()
-          .categoriesElementEqualTo(category.id!)
-          .findAll();
-      final updatedItems = items.map((manga) {
-        final cats = List<int>.from(manga.categories ?? []);
-        cats.remove(category.id!);
-        manga.categories = cats;
-        return manga;
-      }).toList();
-      await isar.mangas.putAll(updatedItems);
-      await isar.categorys.delete(category.id!);
-    }),
+    () => isar.writeTxnSync(
+      () => removeSync(
+        category.id!,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    ),
   );
 
   Future<void> create(Category category) => dbWriteQueue.run(() {
@@ -115,6 +112,23 @@ class CategoryRepository {
   int putSync(Category category) => isar.categorys.putSync(category);
 
   void deleteSync(int id) => isar.categorys.deleteSync(id);
+
+  // Takes category [id] out of every series in it, then deletes it. A
+  // category deleted on another device comes through here too: its id left
+  // on a series put that series in no tab, or in a later category given the
+  // same id. [updatedAt] stamps the series, for a change made on this device.
+  void removeSync(int id, {int? updatedAt}) {
+    final items = isar.mangas
+        .filter()
+        .categoriesElementEqualTo(id)
+        .findAllSync();
+    for (final manga in items) {
+      manga.categories = List<int>.from(manga.categories ?? [])..remove(id);
+      if (updatedAt != null) manga.updatedAt = updatedAt;
+    }
+    isar.mangas.putAllSync(items);
+    isar.categorys.deleteSync(id);
+  }
 
   void putAllSync(List<Category> categories) =>
       isar.categorys.putAllSync(categories);

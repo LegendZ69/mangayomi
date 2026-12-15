@@ -109,4 +109,70 @@ void main() {
       );
     });
   });
+
+  group('selectUnreadDownloads', () {
+    List<Chapter> series(
+      int mangaId,
+      List<int> ids, {
+      Set<int> read = const {},
+    }) => [
+      for (final id in ids)
+        Chapter(
+          id: id,
+          mangaId: mangaId,
+          name: 'Chapter $id',
+          isRead: read.contains(id),
+        ),
+    ];
+
+    test('the unread chapters of each series, series after series', () {
+      expect(
+        selectUnreadDownloads([
+          series(1, [11, 12, 13], read: {11}),
+          series(2, [21, 22]),
+        ], downloads: []).map((chapter) => chapter.id),
+        [12, 13, 21, 22],
+      );
+    });
+
+    test('in the order given, not by id', () {
+      expect(
+        selectUnreadDownloads([
+          series(1, [13, 11, 12]),
+        ], downloads: []).map((chapter) => chapter.id),
+        [13, 11, 12],
+      );
+    });
+
+    test('skips chapters downloaded or queued, retries failed ones', () {
+      expect(
+        selectUnreadDownloads(
+          [
+            series(1, [11, 12, 13]),
+            series(2, [21, 22]),
+          ],
+          downloads: [
+            queued(11, completed: true),
+            queued(21),
+            queued(22, failed: true),
+          ],
+        ).map((chapter) => chapter.id),
+        [12, 13, 22],
+      );
+    });
+
+    test('nothing when everything is read or downloaded', () {
+      expect(
+        selectUnreadDownloads(
+          [
+            series(1, [11, 12], read: {11, 12}),
+            series(2, [21], read: {}),
+          ],
+          downloads: [queued(21, completed: true)],
+        ),
+        isEmpty,
+      );
+      expect(selectUnreadDownloads([], downloads: []), isEmpty);
+    });
+  });
 }

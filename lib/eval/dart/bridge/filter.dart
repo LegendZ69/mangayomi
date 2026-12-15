@@ -92,7 +92,7 @@ class FilterBridge {
       },
     },
     getters: {
-      'type': (visitor, target) => (target as SeparatorFilter),
+      'type': (visitor, target) => (target as SeparatorFilter).type,
       'typeName': (visitor, target) => (target as SeparatorFilter).typeName,
     },
     setters: {
@@ -229,8 +229,10 @@ class FilterBridge {
           positionalArgs.get<String?>(2),
           positionalArgs.get<String>(0)!,
           positionalArgs.get<String>(1)!,
-          positionalArgs.get<String?>(3),
-          state: positionalArgs.get<int?>(3) ?? 0,
+          null,
+          // `state` is a named parameter (TriStateFilter(name, value, [type],
+          // {int state})), and the interpreter delivers it in namedArgs.
+          state: namedArgs.get<int?>('state') ?? 0,
         );
       },
     },
@@ -294,7 +296,13 @@ class FilterBridge {
           positionalArgs.get<String>(0)!,
           positionalArgs.get<String>(1)!,
           null,
-          state: positionalArgs.get<bool?>(3) ?? false,
+          // `state` is a named parameter, as for TriStateFilter. The
+          // positional slot is still read so that scripts which passed it
+          // there, the only way that used to work, keep their default.
+          state:
+              namedArgs.get<bool?>('state') ??
+              positionalArgs.get<bool?>(3) ??
+              false,
         );
       },
     },

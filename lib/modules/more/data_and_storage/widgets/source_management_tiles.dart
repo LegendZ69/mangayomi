@@ -111,7 +111,8 @@ Future<void> _checkMissingSources(BuildContext context) async {
               );
               MassMigrationSourceGroup? migrationGroup;
               for (final mg in migrationGroups) {
-                if (mg.sourceName.trim() == g.sourceName.trim() &&
+                if (mg.sourceId == g.sourceId &&
+                    mg.sourceName.trim() == g.sourceName.trim() &&
                     mg.lang == g.lang) {
                   migrationGroup = mg;
                   break;

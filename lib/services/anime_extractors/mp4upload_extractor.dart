@@ -1,4 +1,4 @@
-import 'package:http_interceptor/http_interceptor.dart';
+import 'package:http/http.dart' as http;
 import 'package:js_packer/js_packer.dart';
 import 'package:mangayomi/models/video.dart';
 import 'package:mangayomi/services/http/m_client.dart';
@@ -9,9 +9,10 @@ import 'package:mangayomi/utils/error_toast.dart';
 class Mp4uploadExtractor {
   static final RegExp qualityRegex = RegExp(r'\WHEIGHT=(\d+)');
   static const String referer = "https://mp4upload.com/";
-  final InterceptedClient client = MClient.init(
-    reqcopyWith: {'useDartHttpClient': true},
-  );
+  Mp4uploadExtractor({http.Client? client})
+    : client = client ?? MClient.init(reqcopyWith: {'useDartHttpClient': true});
+
+  final http.Client client;
   Future<List<Video>> videosFromUrl(
     String url,
     Map<String, String> headers, {
@@ -31,7 +32,8 @@ class Mp4uploadExtractor {
           .attrs;
 
       if (scriptElementWithEval.isNotEmpty) {
-        script = JSPacker(script).unpack() ?? "";
+        // Unpack the page's packed player script, not the still-empty result.
+        script = JSPacker(scriptElementWithEval.first!).unpack() ?? "";
       } else {
         final scriptElementWithSrc = xpathSelector(response.body)
             .queryXPath('//script[contains(text(), "player.src")]/text()')
@@ -49,6 +51,8 @@ class Mp4uploadExtractor {
           .substringAfter('src:')
           .substringAfter('"')
           .substringBefore('"');
+      // A script without a player source is no video, not a video with no URL.
+      if (videoUrl.isEmpty) return [];
       final resolutionMatch = qualityRegex.firstMatch(script);
       final resolution = resolutionMatch?.group(1) ?? 'Unknown resolution';
       final quality = '$prefix Mp4Upload - ${resolution}p $suffix';

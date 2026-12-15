@@ -97,15 +97,13 @@ class ChapterPageDownload extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = l10nLocalizations(context)!;
-    final initialDownload = downloadRepository.getByChapterId(chapter.id);
     return SizedBox(
       height: 41,
       width: 35,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: ShioriSpace.s4),
-        child: StreamBuilder<List<Download>>(
-          initialData: initialDownload != null ? [initialDownload] : const [],
-          stream: downloadRepository.watchByChapterId(chapter.id),
+        child: _ChapterDownloadWatch(
+          chapterId: chapter.id,
           builder: (context, snapshot) {
             if (snapshot.hasData && snapshot.data!.isNotEmpty) {
               final entries = snapshot.data!;
@@ -275,6 +273,51 @@ class ChapterPageDownload extends ConsumerWidget {
       onSelected: () => _cancelTasks(downloadId: download.id),
     ),
   ];
+}
+
+/// The chapter's download row, as it changes. Read and watched once per
+/// chapter: opened in build, every rebuild of the chapter list ran the query
+/// again and gave each row a new watcher to subscribe to.
+class _ChapterDownloadWatch extends StatefulWidget {
+  final int? chapterId;
+  final AsyncWidgetBuilder<List<Download>> builder;
+
+  const _ChapterDownloadWatch({required this.chapterId, required this.builder});
+
+  @override
+  State<_ChapterDownloadWatch> createState() => _ChapterDownloadWatchState();
+}
+
+class _ChapterDownloadWatchState extends State<_ChapterDownloadWatch> {
+  late List<Download> _initial;
+  late Stream<List<Download>> _stream;
+
+  void _watch() {
+    final download = downloadRepository.getByChapterId(widget.chapterId);
+    _initial = download != null ? [download] : const [];
+    _stream = downloadRepository.watchByChapterId(widget.chapterId);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _watch();
+  }
+
+  @override
+  void didUpdateWidget(_ChapterDownloadWatch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chapterId != widget.chapterId) _watch();
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<List<Download>>(
+    // Another chapter starts from its own row, not the last one's.
+    key: ValueKey(widget.chapterId),
+    initialData: _initial,
+    stream: _stream,
+    builder: widget.builder,
+  );
 }
 
 /// A chapter's download state as a button that opens what can be done

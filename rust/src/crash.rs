@@ -7,7 +7,8 @@
 //! segfault during video playback that left no trace anywhere.
 //!
 //! This installs a signal handler that writes one short line before the
-//! process dies, then lets it die exactly as it would have.
+//! process dies, hands the signal to whichever handler was there before it,
+//! then lets it die exactly as it would have.
 //!
 //! Everything in the handler is restricted to what POSIX allows after a fatal
 //! signal: `open`, `write`, `close`, `signal` and `raise`. No allocation, no
@@ -16,7 +17,7 @@
 
 #[cfg(unix)]
 pub mod imp {
-    use std::os::raw::{c_char, c_int};
+    use std::os::raw::{c_char, c_int, c_void};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Where to write. Filled once at install time and never freed, because
@@ -29,7 +30,9 @@ pub mod imp {
     static mut CONTEXT: [u8; 256] = [0; 256];
     static CONTEXT_LEN: AtomicUsize = AtomicUsize::new(0);
 
-    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    /// Visible to the tests, whose forked children inherit it from whichever
+    /// test installed the handler in the parent first.
+    pub(super) static INSTALLED: AtomicBool = AtomicBool::new(false);
 
     /// The signals worth catching. SIGABRT covers a Rust panic that aborts and
     /// an assertion failure in a native dependency; the rest are hardware
@@ -42,7 +45,17 @@ pub mod imp {
         libc::SIGABRT,
     ];
 
-    unsafe extern "C" fn handler(sig: c_int) {
+    /// The handlers [SIGNALS] had before ours, in the same order. Filled once
+    /// at install time; all zeroes is SIG_DFL. Sized by [SIGNALS] itself, so
+    /// a signal added there cannot make install() write past the end.
+    static mut PREVIOUS: [libc::sigaction; SIGNALS.len()] = unsafe { std::mem::zeroed() };
+
+    /// The alternate stack a thread gets when it has none. SIGSTKSZ is as
+    /// little as 8 KiB on Linux, tight for this handler plus the one it
+    /// chains to.
+    const ALT_STACK_SIZE: usize = 64 * 1024;
+
+    unsafe extern "C" fn handler(sig: c_int, info: *mut libc::siginfo_t, ucontext: *mut c_void) {
         unsafe {
             let len = PATH_LEN.load(Ordering::Relaxed);
             if len > 0 {
@@ -61,18 +74,80 @@ pub mod imp {
                     write_all(fd, b"\n");
                     let ctx = CONTEXT_LEN.load(Ordering::Relaxed);
                     if ctx > 0 {
-                        write_all(fd, &*(&raw const CONTEXT as *const [u8; 256]));
+                        // Only what was set: the rest of the buffer is NULs,
+                        // which Dart's trim() keeps.
+                        let context = &*(&raw const CONTEXT as *const [u8; 256]);
+                        write_all(fd, &context[..ctx.min(context.len())]);
                         write_all(fd, b"\n");
                     }
                     libc::close(fd);
                 }
             }
 
+            // Then whoever was there before: on Android that is debuggerd,
+            // which writes the tombstone and the logcat backtrace that
+            // SIG_DFL alone would skip.
+            chain(sig, info, ucontext);
+
             // Put the default handler back and re-raise, so the process still
             // dies the way it would have and the OS still writes its core
             // dump. This records the crash, it does not swallow it.
             libc::signal(sig, libc::SIG_DFL);
             libc::raise(sig);
+        }
+    }
+
+    /// Calls the handler [sig] had before ours, if it had one. A handler that
+    /// returns, as most do once they have reported, still meets the re-raise
+    /// above, so the process dies either way.
+    unsafe fn chain(sig: c_int, info: *mut libc::siginfo_t, ucontext: *mut c_void) {
+        let Some(index) = SIGNALS.iter().position(|&s| s == sig) else {
+            return;
+        };
+        let previous = unsafe { &(*(&raw const PREVIOUS))[index] };
+        let address = previous.sa_sigaction;
+        if address == libc::SIG_DFL
+            || address == libc::SIG_IGN
+            || address == handler as *const () as usize
+        {
+            return;
+        }
+        unsafe {
+            if previous.sa_flags & libc::SA_SIGINFO != 0 {
+                let previous: extern "C" fn(c_int, *mut libc::siginfo_t, *mut c_void) =
+                    std::mem::transmute(address);
+                previous(sig, info, ucontext);
+            } else {
+                let previous: extern "C" fn(c_int) = std::mem::transmute(address);
+                previous(sig);
+            }
+        }
+    }
+
+    /// Gives the calling thread an alternate signal stack unless it has one.
+    ///
+    /// SA_ONSTACK does nothing on a thread without one, and this library is
+    /// loaded into Flutter, so Rust's runtime never set one up: a stack
+    /// overflow would run the handler on the exhausted stack, fault again and
+    /// write nothing. Only the calling thread is covered, which is the Dart
+    /// UI thread that installs the handler. Android gives its threads one
+    /// already.
+    unsafe fn ensure_alt_stack() {
+        unsafe {
+            let mut current: libc::stack_t = std::mem::zeroed();
+            if libc::sigaltstack(std::ptr::null(), &mut current) != 0
+                || current.ss_flags & libc::SS_DISABLE == 0
+            {
+                return;
+            }
+            let size = ALT_STACK_SIZE.max(libc::SIGSTKSZ);
+            // Leaked: the thread may need it until the process ends.
+            let stack = Box::leak(vec![0u8; size].into_boxed_slice());
+            let mut alt: libc::stack_t = std::mem::zeroed();
+            alt.ss_sp = stack.as_mut_ptr() as *mut c_void;
+            alt.ss_size = size;
+            alt.ss_flags = 0;
+            libc::sigaltstack(&alt, std::ptr::null_mut());
         }
     }
 
@@ -142,21 +217,27 @@ pub mod imp {
         }
         PATH_LEN.store(bytes.len(), Ordering::SeqCst);
 
+        // Per thread, so before the idempotence check: a second call from
+        // another thread covers that one too.
+        unsafe { ensure_alt_stack() };
+
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return true;
         }
 
-        for sig in SIGNALS {
+        for (index, sig) in SIGNALS.into_iter().enumerate() {
             unsafe {
                 let mut action: libc::sigaction = std::mem::zeroed();
                 action.sa_sigaction = handler as *const () as usize;
                 // ONSTACK so a stack overflow, which is what #902 looks like,
                 // still has somewhere to run the handler. Without it the
                 // handler faults again on the exhausted stack and writes
-                // nothing.
-                action.sa_flags = libc::SA_ONSTACK | libc::SA_RESTART;
+                // nothing. SIGINFO so the handler chained to gets what it
+                // expects.
+                action.sa_flags = libc::SA_ONSTACK | libc::SA_RESTART | libc::SA_SIGINFO;
                 libc::sigemptyset(&mut action.sa_mask);
-                libc::sigaction(sig, &action, std::ptr::null_mut());
+                let previous = (&raw mut PREVIOUS as *mut libc::sigaction).add(index);
+                libc::sigaction(sig, &action, previous);
             }
         }
         true
@@ -278,8 +359,92 @@ mod tests {
         let path = temp_path("context");
         let written = crash_child(libc::SIGSEGV, &path, Some("/animePlayer"));
 
-        assert!(written.contains("/animePlayer"), "got: {written:?}");
+        // Exactly the context: not the NULs that pad the rest of its buffer.
+        assert_eq!(written, "signal 11 SIGSEGV\n/animePlayer\n");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[allow(unconditional_recursion)]
+    fn overflow(depth: u64) -> u64 {
+        let frame = [depth as u8; 1024];
+        std::hint::black_box(&frame);
+        overflow(depth + 1) + frame[0] as u64
+    }
+
+    #[test]
+    fn records_a_stack_overflow_on_a_thread_without_an_alternate_stack() {
+        let path = temp_path("overflow");
+        let c_path = CString::new(path.as_str()).unwrap();
+        unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                // As in the app: Rust's runtime never ran, so no handler of
+                // its own and no alternate stack on this thread.
+                libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+                libc::signal(libc::SIGBUS, libc::SIG_DFL);
+                let mut none: libc::stack_t = std::mem::zeroed();
+                none.ss_flags = libc::SS_DISABLE;
+                libc::sigaltstack(&none, std::ptr::null_mut());
+
+                imp::INSTALLED.store(false, std::sync::atomic::Ordering::SeqCst);
+                mangayomi_install_crash_handler(c_path.as_ptr());
+                overflow(0);
+                libc::_exit(0);
+            }
+            let mut status = 0;
+            libc::waitpid(pid, &mut status, 0);
+            assert!(libc::WIFSIGNALED(status), "child survived the overflow");
+        }
+        let written = std::fs::read_to_string(&path).unwrap_or_default();
+        // A guard page hit is SIGBUS on some systems, SIGSEGV on others.
+        assert!(
+            written.contains("SIGSEGV") || written.contains("SIGBUS"),
+            "got: {written:?}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    static MARKER_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+    extern "C" fn earlier_handler(_sig: c_int) {
+        let fd = MARKER_FD.load(std::sync::atomic::Ordering::Relaxed);
+        unsafe { libc::write(fd, b"earlier".as_ptr() as *const libc::c_void, 7) };
+    }
+
+    #[test]
+    fn hands_the_crash_to_the_handler_that_was_there_before() {
+        // On Android that handler is debuggerd's, which writes the tombstone.
+        let path = temp_path("chain");
+        let marker = temp_path("chain_marker");
+        let c_path = CString::new(path.as_str()).unwrap();
+        let c_marker = CString::new(marker.as_str()).unwrap();
+        unsafe {
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork failed");
+            if pid == 0 {
+                let fd = libc::open(c_marker.as_ptr(), libc::O_WRONLY | libc::O_CREAT, 0o644);
+                MARKER_FD.store(fd, std::sync::atomic::Ordering::Relaxed);
+                libc::signal(libc::SIGSEGV, earlier_handler as *const () as usize);
+                imp::INSTALLED.store(false, std::sync::atomic::Ordering::SeqCst);
+                mangayomi_install_crash_handler(c_path.as_ptr());
+                libc::raise(libc::SIGSEGV);
+                libc::_exit(0);
+            }
+            let mut status = 0;
+            libc::waitpid(pid, &mut status, 0);
+            // The earlier handler returns, as most do: the process still dies.
+            assert!(libc::WIFSIGNALED(status), "child survived");
+            assert_eq!(libc::WTERMSIG(status), libc::SIGSEGV);
+        }
+        let written = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(written.contains("SIGSEGV"), "got: {written:?}");
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap_or_default(),
+            "earlier"
+        );
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&marker);
     }
 
     #[test]

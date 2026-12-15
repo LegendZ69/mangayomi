@@ -34,14 +34,17 @@ class Source {
     this.staticFilters = const [],
     List<Setting> staticSettings = const [],
     String? defaultLanguage,
+    String? settingsNamespace,
     required this.runner,
-  }) : staticSettings = initSettings(
+  }) : settingsNamespace = settingsNamespace ?? key,
+       staticSettings = initSettings(
          config,
          languages,
          urls,
          staticSettings,
          key,
          defaultLanguage: defaultLanguage,
+         settingsNamespace: settingsNamespace,
        );
 
   final String key;
@@ -54,6 +57,11 @@ class Source {
   final List<Listing> staticListings;
   final List<Filter> staticFilters;
   final List<Setting> staticSettings;
+
+  /// Prefix of this source's keys in [SettingsStore] and the engine. The
+  /// host gives each of its rows its own, as every language of a package
+  /// shares [key] and would otherwise share its settings too.
+  final String settingsNamespace;
   AidokuRunner runner;
 
   String get id => key;
@@ -69,6 +77,7 @@ class Source {
     )
     runnerFactory,
     String? defaultLanguage,
+    String? settingsNamespace,
   }) async {
     AidokuLogger.log(
       'Source',
@@ -83,6 +92,7 @@ class Source {
       bytes,
       runnerFactory: runnerFactory,
       defaultLanguage: defaultLanguage,
+      settingsNamespace: settingsNamespace,
     );
   }
 
@@ -95,6 +105,7 @@ class Source {
     )
     runnerFactory,
     String? defaultLanguage,
+    String? settingsNamespace,
   }) async {
     AidokuLogger.log(
       'Source',
@@ -150,7 +161,12 @@ class Source {
       'loadFromAixBytes: found main.wasm (${wasmBytes.length} bytes)',
     );
 
-    final runner = await runnerFactory(wasmBytes, sourceInfo.info.id);
+    // The engine reads its defaults under this key, so it has to be the
+    // namespace they are written under.
+    final runner = await runnerFactory(
+      wasmBytes,
+      settingsNamespace ?? sourceInfo.info.id,
+    );
 
     // Load static filters
     final filtersFile = findFile('filters.json');
@@ -224,6 +240,7 @@ class Source {
       staticFilters: staticFilters,
       staticSettings: staticSettings,
       defaultLanguage: defaultLanguage,
+      settingsNamespace: settingsNamespace,
       runner: runner,
     );
   }
@@ -237,6 +254,7 @@ class Source {
     )
     runnerFactory,
     String? defaultLanguage,
+    String? settingsNamespace,
   }) async {
     AidokuLogger.log(
       'Source',
@@ -269,7 +287,10 @@ class Source {
     }
     final bytes = await wasmFile.readAsBytes();
 
-    final runner = await runnerFactory(bytes, sourceInfo.info.id);
+    final runner = await runnerFactory(
+      bytes,
+      settingsNamespace ?? sourceInfo.info.id,
+    );
 
     // Static filters
     final filtersFile = File('${directory.path}/filters.json');
@@ -337,6 +358,7 @@ class Source {
       staticFilters: staticFilters,
       staticSettings: staticSettings,
       defaultLanguage: defaultLanguage,
+      settingsNamespace: settingsNamespace,
       runner: runner,
     );
   }
@@ -348,6 +370,7 @@ class Source {
     List<Setting> baseSettings,
     String key, {
     String? defaultLanguage,
+    String? settingsNamespace,
   }) {
     AidokuLogger.debug(
       'Source',
@@ -421,17 +444,17 @@ class Source {
     }
 
     final all = [...extra, ...baseSettings];
-    _loadDefaults(all, key);
+    _loadDefaults(all, settingsNamespace ?? key);
     return all;
   }
 
-  static void _loadDefaults(List<Setting> settings, String sourceKey) {
+  static void _loadDefaults(List<Setting> settings, String namespace) {
     void setIfNull(String? key, Object? val) {
       if (key == null || key.isEmpty || val == null) return;
-      if (SettingsStore.shared.object('$sourceKey.$key') == null &&
-          SettingsStore.shared.object(key) == null) {
-        SettingsStore.shared.setValue('$sourceKey.$key', val);
-        SettingsStore.shared.setValue(key, val);
+      // Only under the namespace: a bare key is shared by every source, so
+      // the first one loaded would set the language (or a token) of all.
+      if (SettingsStore.shared.object('$namespace.$key') == null) {
+        SettingsStore.shared.setValue('$namespace.$key', val);
       }
     }
 
@@ -439,9 +462,9 @@ class Source {
       final key = s.key;
       final v = s.value;
       if (v is GroupSetting) {
-        _loadDefaults(v.items, sourceKey);
+        _loadDefaults(v.items, namespace);
       } else if (v is PageSetting) {
-        _loadDefaults(v.items, sourceKey);
+        _loadDefaults(v.items, namespace);
       } else if (v is SelectSetting) {
         final def =
             v.defaultValue ?? (v.values.isNotEmpty ? v.values.first : null);
@@ -650,7 +673,7 @@ class Source {
     );
     if (features.dynamicSettings) {
       final dynamicSettings = await runner.getSettings();
-      _loadDefaults(dynamicSettings, key);
+      _loadDefaults(dynamicSettings, settingsNamespace);
       final all = [...staticSettings, ...dynamicSettings];
       AidokuLogger.debug(
         'Source',

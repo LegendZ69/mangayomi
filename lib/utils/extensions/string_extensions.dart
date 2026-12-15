@@ -48,6 +48,16 @@ extension StringExtensions on String {
     );
   }
 
+  /// This name as one folder inside a downloads folder.
+  ///
+  /// [replaceForbiddenCharacters] leaves a blank name, `.` and `..` as they
+  /// are, and joined to a folder those are the folder itself or the one above
+  /// it: a chapter's folder was then the series folder, and deleting the
+  /// chapter deleted the series. Windows drops trailing dots and spaces, so
+  /// there a name made only of them is the parent too. Such a name becomes
+  /// `_`, as one made only of forbidden characters already does.
+  String get asFolderName => RegExp(r'^[.\s]*$').hasMatch(this) ? '_' : this;
+
   String get getUrlWithoutDomain {
     try {
       final uri = Uri.parse(replaceAll(' ', '%20'));
@@ -75,10 +85,12 @@ extension StringExtensions on String {
   }
 
   bool isMediaVideo() {
-    // Match against the URL path only — query strings (e.g. AnimeGG's
-    // `?for=...`) and fragments must not defeat the suffix check. Use a
-    // leading `.` so e.g. `flashmp4` doesn't accidentally match.
-    final lower = (Uri.tryParse(this)?.path ?? this).toLowerCase();
+    // Match against the URL path too — query strings (e.g. AnimeGG's
+    // `?for=...`) and fragments must not defeat the suffix check — and
+    // against the whole string, as torrent file names are not URLs and may
+    // carry a `?` or `#` of their own. Use a leading `.` so e.g. `flashmp4`
+    // doesn't accidentally match.
+    final candidates = {toLowerCase(), ?Uri.tryParse(this)?.path.toLowerCase()};
     return const [
       "3gp",
       "avi",
@@ -93,8 +105,25 @@ extension StringExtensions on String {
       "wmv",
       "mkv",
       "mov",
-    ].any((extension) => lower.endsWith(".$extension"));
+    ].any(
+      (extension) =>
+          candidates.any((candidate) => candidate.endsWith(".$extension")),
+    );
   }
+}
+
+/// A series' [link] on its source's site: the path of [link] after [baseUrl],
+/// with one slash between them whether either side brings it or not (some
+/// extensions store `manga/slug` or a bare id). Null for a source without a
+/// base URL, which has no page to point at.
+String? sourcePageUrl(String? baseUrl, String link) {
+  if (baseUrl == null || baseUrl.isEmpty) return null;
+  final path = link.getUrlWithoutDomain;
+  if (baseUrl.endsWith('/') && path.startsWith('/')) {
+    return baseUrl + path.substring(1);
+  }
+  if (!baseUrl.endsWith('/') && !path.startsWith('/')) return '$baseUrl/$path';
+  return '$baseUrl$path';
 }
 
 extension DefaultValueExtension on String? {

@@ -93,21 +93,13 @@ class _CustomNavigationSettingsState
               ],
             );
           },
+          // onReorderItem already accounts for the item being lifted out at
+          // oldIndex, so newIndex arrives adjusted and must not be shifted
+          // again here: a move down landed one place short.
           onReorderItem: (oldIndex, newIndex) {
             final reordered = navigationOrder.toList();
-            if (oldIndex < newIndex) {
-              final draggedItem = reordered[oldIndex];
-              for (var i = oldIndex; i < newIndex - 1; i++) {
-                reordered[i] = reordered[i + 1];
-              }
-              reordered[newIndex - 1] = draggedItem;
-            } else {
-              final draggedItem = reordered[oldIndex];
-              for (var i = oldIndex; i > newIndex; i--) {
-                reordered[i] = reordered[i - 1];
-              }
-              reordered[newIndex] = draggedItem;
-            }
+            final moved = reordered.removeAt(oldIndex);
+            reordered.insert(newIndex, moved);
             ref.read(navigationOrderStateProvider.notifier).set(reordered);
           },
         ),

@@ -290,15 +290,18 @@ class _ChoiceList extends StatefulWidget {
 }
 
 class _ChoiceListState extends State<_ChoiceList> {
-  late final ScrollController _controller;
+  ScrollController? _controller;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     // Rows are about a row height tall; starting two rows above the current
     // one keeps it in view with some context, and the list clamps the rest.
-    final row = ShioriDensity.phone.rowHeight;
-    _controller = ScrollController(
+    // The height is the ambient density's, the one the rows are built at:
+    // a desktop row is shorter than a phone's, a TV row taller, and the
+    // difference adds up over a long list.
+    final row = context.shiori.density.rowHeight;
+    _controller ??= ScrollController(
       initialScrollOffset: widget.initialIndex > 2
           ? (widget.initialIndex - 2) * row
           : 0,
@@ -307,7 +310,7 @@ class _ChoiceListState extends State<_ChoiceList> {
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 

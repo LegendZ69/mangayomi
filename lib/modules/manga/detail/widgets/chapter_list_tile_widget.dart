@@ -17,6 +17,8 @@ import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:mangayomi/modules/manga/detail/providers/state_providers.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/chapter_swipe.dart';
 import 'package:mangayomi/modules/manga/download/download_page_widget.dart';
+import 'package:mangayomi/modules/widgets/entry_badge_chip.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
@@ -55,6 +57,8 @@ class ChapterListTileWidget extends ConsumerWidget {
     return ChapterSwipe(
       chapter: chapter,
       enabled: !isLongPressed,
+      // The same rows that get no download button below.
+      canDownload: sourceExist && !(manga.isLocalArchive ?? false),
       // Built again by a swipe, which may have just marked it read.
       builder: (context) {
         final isRead = chapter.isRead!;
@@ -156,8 +160,7 @@ class ChapterListTileWidget extends ConsumerWidget {
                                 ),
                               if ((manga.isLocalArchive ?? false) == false)
                                 Text(
-                                  chapter.dateUpload == null ||
-                                          chapter.dateUpload!.isEmpty
+                                  _uploadedAt(chapter.dateUpload) == null
                                       ? ""
                                       : dateFormat(
                                           chapter.dateUpload!,
@@ -190,12 +193,23 @@ class ChapterListTileWidget extends ConsumerWidget {
                                       ),
                                     ],
                                   ),
+                              // The group's name gives way, not the row: a
+                              // long one ran over the download button.
                               if (chapter.scanlator?.isNotEmpty ?? false)
-                                Row(
-                                  children: [
-                                    const Text(' · '),
-                                    Text(chapter.scanlator!),
-                                  ],
+                                Flexible(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Text(' · '),
+                                      Flexible(
+                                        child: Text(
+                                          chapter.scanlator!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               if (chapter.downloadSize != null)
                                 Row(
@@ -203,6 +217,34 @@ class ChapterListTileWidget extends ConsumerWidget {
                                     const Text(' · '),
                                     Text(chapter.downloadSize!),
                                   ],
+                                ),
+                              if (isDesktop && manga.itemType == ItemType.manga)
+                                Builder(
+                                  builder: (context) {
+                                    final chapProj =
+                                        watchMatchedKoharuChapterProject(
+                                          ref,
+                                          manga,
+                                          chapter,
+                                        );
+                                    if (chapProj == null) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Padding(
+                                      padding: const EdgeInsetsDirectional.only(
+                                        start: ShioriSpace.s8,
+                                      ),
+                                      child: EntryBadgeChip(
+                                        label: chapProj.shortBadgeLabel,
+                                        tone: chapProj.isExported &&
+                                                !chapProj.hasUnexportedChanges
+                                            ? c.completed
+                                            : chapProj.hasAnyTranslation
+                                            ? EntryBadgeChip.accent(context)
+                                            : null,
+                                      ),
+                                    );
+                                  },
                                 ),
                             ],
                           ),
@@ -223,6 +265,16 @@ class ChapterListTileWidget extends ConsumerWidget {
         );
       },
     );
+  }
+
+  /// The upload time in milliseconds, or null when there is none to show:
+  /// the text is whatever the extension returned ('NaN', a date as text),
+  /// and Mihon sources give 0 for an unknown date, which read as 1970.
+  static int? _uploadedAt(String? dateUpload) {
+    final ms = int.tryParse(dateUpload ?? '');
+    // DateTime's own range, beyond which formatting it throws.
+    if (ms == null || ms <= 0 || ms > 8640000000000000) return null;
+    return ms;
   }
 
   void _handleInteraction(WidgetRef ref, [BuildContext? context]) {
@@ -309,6 +361,7 @@ class ChapterListTileWidget extends ConsumerWidget {
               image: DecorationImage(
                 image: thumbnailProvider,
                 fit: BoxFit.cover,
+                onError: (_, _) {},
               ),
             ),
           ),

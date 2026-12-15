@@ -62,19 +62,31 @@ extension ImageProviderExtension on ImageProvider {
   }) async {
     final imageStream = resolve(createLocalImageConfiguration(context));
     final Completer<Uint8List?> completer = Completer<Uint8List?>();
-    final ImageStreamListener listener = ImageStreamListener((
-      imageInfo,
-      synchronousCall,
-    ) async {
-      final bytes = await imageInfo.image.toByteData(format: format);
-      if (!completer.isCompleted) {
-        completer.complete(bytes?.buffer.asUint8List());
-      }
-    });
+    final ImageStreamListener listener = ImageStreamListener(
+      (imageInfo, synchronousCall) async {
+        try {
+          final bytes = await imageInfo.image.toByteData(format: format);
+          if (!completer.isCompleted) {
+            completer.complete(bytes?.buffer.asUint8List());
+          }
+        } catch (_) {
+          if (!completer.isCompleted) completer.complete(null);
+        } finally {
+          imageInfo.dispose();
+        }
+      },
+      // Without it a cover that cannot load would leave the caller waiting
+      // for good, and the error would be reported as unhandled.
+      onError: (_, _) {
+        if (!completer.isCompleted) completer.complete(null);
+      },
+    );
     imageStream.addListener(listener);
-    final imageBytes = await completer.future;
-    imageStream.removeListener(listener);
-    return imageBytes;
+    try {
+      return await completer.future;
+    } finally {
+      imageStream.removeListener(listener);
+    }
   }
 }
 
@@ -95,11 +107,24 @@ extension UChapDataPreloadExtensions on UChapDataPreload {
         directory?.path,
         chapter?.url,
       ].whereType<String>().where((value) => value.isNotEmpty).join('|');
-      final baseName =
-          'mangayomi_archive_${keyToMd5(sourceKey)}_${index ?? pageIndex}';
       final bytes = archiveImage!;
+      // The page's own bytes are part of the key, so a corrected archive put
+      // in place of the old one is not shown from the old copies.
+      final baseName =
+          'mangayomi_archive_${keyToMd5('$sourceKey|${_archivePageFingerprint(bytes)}')}_${index ?? pageIndex}';
+      // Under the reader's image cache rather than the system temp folder:
+      // there the copies count towards its size limit and go with "Clear
+      // chapter cache", instead of piling up for good (%TEMP% on Windows is
+      // never purged).
+      final pagesDir = Directory(
+        p.join(
+          (await StorageProvider().getCacheDirectory('cacheimagemanga')).path,
+          'archive_pages',
+        ),
+      );
+      await pagesDir.create(recursive: true);
       final tempFile = await cacheImageBytesToTempFile(
-        tempDir: Directory.systemTemp,
+        tempDir: pagesDir,
         baseName: baseName,
         extension: detectImageExtension(bytes),
         bytesProvider: () => bytes,
@@ -197,7 +222,9 @@ Future<File?> _getCachedImageFile(String url, {String? cacheKey}) async {
     // Cache files are named exactly by their md5 key, so the path can be
     // built directly — listing the whole cache directory to find one file
     // scaled with the cache size.
-    final String key = cacheKey ?? keyToMd5(url);
+    // The same name the image provider writes under: getImageProvider hands
+    // it the trimmed url, and it drops the port of loopback proxy urls.
+    final String key = cacheKey ?? imageCacheFileName(url.trim());
     final Directory cacheImagesDirectory = await StorageProvider()
         .getCacheDirectory('cacheimagemanga');
     final file = File(p.join(cacheImagesDirectory.path, key));
@@ -208,6 +235,24 @@ Future<File?> _getCachedImageFile(String url, {String? cacheKey}) async {
     return null;
   }
   return null;
+}
+
+/// The file name the image cache gives [url]: what
+/// [CustomExtendedNetworkImageProvider] writes it under, so lookups outside
+/// the provider find what it wrote.
+String imageCacheFileName(String url) =>
+    keyToMd5(CustomExtendedNetworkImageProvider.normalizeCacheUrl(url));
+
+/// Length plus the md5 of the first and last 4 KiB of [bytes]: tells a
+/// replaced page apart without hashing megabytes on every lookup.
+String _archivePageFingerprint(Uint8List bytes) {
+  const edge = 4096;
+  final sample = bytes.length <= 2 * edge
+      ? bytes
+      : (Uint8List(2 * edge)
+          ..setRange(0, edge, bytes)
+          ..setRange(edge, 2 * edge, bytes, bytes.length - edge));
+  return '${bytes.length}:${md5.convert(sample)}';
 }
 
 /// get md5 from key

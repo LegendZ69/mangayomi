@@ -227,6 +227,37 @@ void syncStoreSuite({
     expect(ids(engine.handle({}), 'manga'), [1]);
   });
 
+  // Merging duplicates, or a local series imported again: the new row has
+  // the deleted one's link. Adopted onto the deleted row, it was then
+  // deleted with it, on every device.
+  test('a title deleted and added again in one upload stays', () {
+    engine.handle({
+      'manga': [manga(1)],
+      'chapters': [chapter(11, 1)],
+    });
+    final before = engine.handle({});
+
+    now += 10;
+    final fromA = engine.handle({
+      'since': before['syncedAt'],
+      'manga': [manga(2, updatedAt: now, name: 'Kept')],
+      'chapters': [chapter(21, 2, updatedAt: now)],
+      'deleted': {
+        'manga': [1],
+      },
+    });
+    expect(fromA['mangaClientIdRemap'], isNull);
+    expect(fromA['chapterClientIdRemap'], isNull);
+    final tombstones = fromA['tombstones'] as Map<String, dynamic>;
+    expect(tombstones['manga'], [1]);
+    expect(tombstones['chapters'], [11]);
+
+    final all = engine.handle({});
+    expect(ids(all, 'manga'), [2]);
+    expect((all['manga'] as List).single['name'], 'Kept');
+    expect(ids(all, 'chapters'), [21]);
+  });
+
   test('a large library comes in pages, then the watermark', () {
     engine = SyncEngine(store, clock: () => now, pageSize: 2);
     engine.handle({
@@ -247,6 +278,51 @@ void syncStoreSuite({
       cursors = Map<String, dynamic>.from(response['cursors'] as Map);
     }
     expect(seen, [1, 2, 3, 4, 5]);
+  });
+
+  // A finished entity's cursor came back null, and the device sends the
+  // cursors back as they are: it started over from `since` while another was
+  // still paging, so the sync only ended on a page where all ended at once.
+  test('an entity that finished paging is not sent again', () {
+    engine = SyncEngine(store, clock: () => now, pageSize: 2);
+    engine.handle({
+      'manga': [for (var i = 1; i <= 3; i++) manga(i, link: '/t$i')],
+      'chapters': [for (var i = 11; i <= 16; i++) chapter(i, 1, url: '/c$i')],
+    });
+    now += 10;
+    engine.handle({
+      'deleted': {
+        'chapters': [16],
+      },
+    });
+
+    // 3 titles, 5 chapters and 1 tombstone: 2, 3 and 1 pages.
+    final titles = <int>[];
+    final chapters = <int>[];
+    final tombstones = <int>[];
+    var totals = 0;
+    var pages = 0;
+    Map<String, dynamic>? cursors;
+    while (true) {
+      final response = engine.handle({'since': 0, 'cursors': ?cursors});
+      pages++;
+      expect(pages, lessThanOrEqualTo(3));
+      titles.addAll(ids(response, 'manga'));
+      chapters.addAll(ids(response, 'chapters'));
+      final deleted = response['tombstones'] as Map<String, dynamic>;
+      tombstones.addAll((deleted['chapters'] as List).cast<int>());
+      totals += (response['totalCounts'] as Map).length;
+      if (response['hasMore'] != true) {
+        expect(response['syncedAt'], isA<int>());
+        break;
+      }
+      cursors = Map<String, dynamic>.from(response['cursors'] as Map);
+    }
+    expect(titles, [1, 2, 3]);
+    expect(chapters, [11, 12, 13, 14, 15]);
+    expect(tombstones, [16]);
+    // Counted once, on the first page, for the progress shown.
+    expect(totals, syncEntities.length + 1);
   });
 
   test('settings: the newest wins and reaches the other devices', () {

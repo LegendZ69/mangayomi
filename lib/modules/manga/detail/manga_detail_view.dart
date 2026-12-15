@@ -8,7 +8,10 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/library/library_screen.dart';
 import 'package:mangayomi/modules/library/providers/library_filter_provider.dart';
-import 'package:mangayomi/modules/library/providers/local_archive.dart';
+import 'package:mangayomi/modules/library/widgets/library_dialogs.dart';
+import 'package:mangayomi/modules/koharu/koharu_actions.dart';
+import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/modules/manga/detail/chapter_bulk_actions.dart';
 import 'package:mangayomi/modules/manga/detail/detail_overflow_actions.dart';
 import 'package:mangayomi/modules/manga/detail/providers/isar_providers.dart';
@@ -93,7 +96,9 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     });
   }
 
-  final offetProvider = StateProvider(() => 0.0);
+  // One per page visit, so it must go with the page: the banner and the app
+  // bar watch it for as long as the page is up.
+  final offetProvider = StateProvider(() => 0.0, isAutoDispose: true);
   bool _shownUnrecognizedNotice = false;
   late final ScrollController _scrollController;
 
@@ -129,8 +134,38 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     checkForUpdate: widget.checkForUpdate,
   );
 
+  /// The chapters as listed now, for the keyboard's Select all.
+  List<Chapter> _shownChapters = const [];
+
+  /// The desktop keys, while this page is on show.
+  void _onAppShortcut(AppShortcut shortcut) {
+    final selecting = ref.read(isLongPressedStateProvider);
+    switch (shortcut) {
+      case AppShortcut.escape:
+        // As the selection bar's cross.
+        if (selecting) {
+          ref.read(chaptersListStateProvider.notifier).clear();
+          ref.read(isLongPressedStateProvider.notifier).update(false);
+        }
+      case AppShortcut.refresh:
+        // The menu's Refresh, which a local archive does not offer.
+        if (!isLocalArchive) widget.checkForUpdate(true);
+      case AppShortcut.selectAll:
+        // As the selection bar's Select all.
+        for (final chapter in _shownChapters) {
+          ref.read(chaptersListStateProvider.notifier).selectAll(chapter);
+        }
+      case AppShortcut.find ||
+          AppShortcut.back ||
+          AppShortcut.settings ||
+          AppShortcut.showShortcuts:
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    listenAppShortcuts(context, ref, _onAppShortcut);
     // On Android TV, anime gets a dedicated d-pad split detail (info left,
     // episodes right). Manga/novel and phones/desktop keep the classic detail.
     if (isTv && widget.itemType == ItemType.anime) {
@@ -146,6 +181,38 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
     final chapters = ref.watch(
       getChaptersStreamProvider(mangaId: widget.manga!.id!),
     );
+    // The list is built from the series' chapter link, which Isar loads once
+    // per Manga object: a chapter written without its series (a local chapter
+    // deleted, a sync) would stay listed as it was until the page reopens.
+    ref.listen(getChaptersStreamProvider(mangaId: widget.manga!.id!), (
+      previous,
+      next,
+    ) {
+      // The first delivery is what the link just loaded.
+      if (previous?.hasValue != true || !next.hasValue) return;
+      // The query also fires for other series' chapters, and for this page's
+      // own writes, made to the listed objects: nothing to reload then.
+      final listed = {
+        for (final chapter in widget.manga!.chapters)
+          chapter.id: chapter.updatedAt,
+      };
+      final delivered = next.requireValue;
+      if (delivered.length == listed.length &&
+          delivered.every(
+            (chapter) =>
+                listed.containsKey(chapter.id) &&
+                listed[chapter.id] == chapter.updatedAt,
+          )) {
+        return;
+      }
+      widget.manga!.chapters.loadSync();
+      // The selection holds the replaced objects: acting on them would write
+      // stale rows back, or bring a deleted one back.
+      if (ref.read(chaptersListStateProvider).isNotEmpty) {
+        ref.read(isLongPressedStateProvider.notifier).update(false);
+        ref.read(chaptersListStateProvider.notifier).clear();
+      }
+    });
     return ChapterSelectionResetScope(
       child: chapters.when(
         data: (_) {
@@ -183,6 +250,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
   }
 
   Widget _buildWidget({required List<Chapter> chapters}) {
+    _shownChapters = chapters;
     final chapterList = ref.watch(chaptersListStateProvider);
     final current = resumeChapterFor(
       widget.manga!,
@@ -253,15 +321,14 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                               ShioriSpace.s8,
                                             ),
                                             child: Row(
-                                              mainAxisAlignment: isLocalArchive
-                                                  ? MainAxisAlignment
-                                                        .spaceBetween
-                                                  : MainAxisAlignment.start,
+                                              // The buttons shrink rather
+                                              // than overflow the half-window
+                                              // pane, and sit at its end.
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment
+                                                      .spaceBetween,
                                               children: [
                                                 Container(
-                                                  height: chapters.isEmpty
-                                                      ? context.height(1)
-                                                      : null,
                                                   color:
                                                       context.shiori.color.ink0,
                                                   child: Padding(
@@ -337,78 +404,124 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                                     ),
                                                   ),
                                                 ),
-                                                const Spacer(),
-                                                if (onJumpToCurrent != null)
-                                                  ShioriButton.quiet(
-                                                    icon: Symbols
-                                                        .my_location_rounded,
-                                                    label: l10n.current_chapter,
-                                                    onPressed: onJumpToCurrent,
-                                                  ),
-                                                if (isLocalArchive)
-                                                  ShioriButton.secondary(
-                                                    icon: Symbols.add_rounded,
-                                                    label:
-                                                        widget
-                                                                .manga!
-                                                                .itemType !=
-                                                            ItemType.anime
-                                                        ? l10n.add_chapters
-                                                        : l10n.add_episodes,
-                                                    onPressed: () async {
-                                                      final manga =
-                                                          widget.manga;
-                                                      if (manga!.source ==
-                                                          "torrent") {
-                                                        addTorrent(
-                                                          context,
-                                                          manga: manga,
-                                                        );
-                                                      } else {
-                                                        final splitChapters =
-                                                            manga.itemType ==
-                                                                ItemType.novel
-                                                            ? await showSplitChaptersDialog(
-                                                                context,
-                                                              )
-                                                            : true;
-                                                        if (!context.mounted) {
-                                                          return;
-                                                        }
-                                                        await ref.watch(
-                                                          importArchivesFromFileProvider(
-                                                            itemType:
-                                                                manga.itemType,
-                                                            manga,
-                                                            init: false,
-                                                            splitChapters:
-                                                                splitChapters,
-                                                          ).future,
-                                                        );
-                                                      }
-                                                    },
+                                                if (onJumpToCurrent != null ||
+                                                    isLocalArchive)
+                                                  Flexible(
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        if (onJumpToCurrent !=
+                                                            null)
+                                                          Flexible(
+                                                            child: ShioriButton.quiet(
+                                                              icon: Symbols
+                                                                  .my_location_rounded,
+                                                              label: l10n
+                                                                  .current_chapter,
+                                                              onPressed:
+                                                                  onJumpToCurrent,
+                                                            ),
+                                                          ),
+                                                        if (isLocalArchive)
+                                                          Flexible(
+                                                            child: ShioriButton.secondary(
+                                                              icon: Symbols
+                                                                  .add_rounded,
+                                                              label:
+                                                                  widget
+                                                                          .manga!
+                                                                          .itemType !=
+                                                                      ItemType
+                                                                          .anime
+                                                                  ? l10n.add_chapters
+                                                                  : l10n.add_episodes,
+                                                              onPressed: () async {
+                                                                final manga =
+                                                                    widget
+                                                                        .manga;
+                                                                if (manga!
+                                                                        .source ==
+                                                                    "torrent") {
+                                                                  addTorrent(
+                                                                    context,
+                                                                    manga:
+                                                                        manga,
+                                                                  );
+                                                                } else {
+                                                                  final splitChapters =
+                                                                      manga.itemType ==
+                                                                          ItemType
+                                                                              .novel
+                                                                      ? await showSplitChaptersDialog(
+                                                                          context,
+                                                                        )
+                                                                      : true;
+                                                                  if (!context
+                                                                      .mounted) {
+                                                                    return;
+                                                                  }
+                                                                  await addLocalChapters(
+                                                                    context,
+                                                                    manga,
+                                                                    splitChapters:
+                                                                        splitChapters,
+                                                                  );
+                                                                }
+                                                              },
+                                                            ),
+                                                          ),
+                                                      ],
+                                                    ),
                                                   ),
                                               ],
                                             ),
                                           ),
+                                          if (isDesktop &&
+                                              widget.itemType == ItemType.manga)
+                                            KoharuDetailStatusBanner(
+                                              manga: widget.manga!,
+                                              chapters: chapters,
+                                            ),
                                           ChapterQuickFilters(
                                             manga: widget.manga!,
                                             onMore: _showDraggableMenu,
                                           ),
+                                          // Fills an empty list below the
+                                          // chips, as the phone header does:
+                                          // above them, it pushed the chip
+                                          // that emptied the list off screen.
+                                          if (chapters.isEmpty)
+                                            Container(
+                                              height: context.height(1),
+                                              color: context.shiori.color.ink0,
+                                            ),
                                         ],
                                       )
-                                    : MangaInfoHeader(
-                                        manga: widget.manga!,
-                                        isLocalArchive: isLocalArchive,
-                                        titleDescription:
-                                            widget.titleDescription!,
-                                        action: widget.action!,
-                                        chapterLength: chapters.length,
-                                        onJumpToCurrent: onJumpToCurrent,
-                                        chapterFilters: ChapterQuickFilters(
-                                          manga: widget.manga!,
-                                          onMore: _showDraggableMenu,
-                                        ),
+                                    : Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          MangaInfoHeader(
+                                            manga: widget.manga!,
+                                            isLocalArchive: isLocalArchive,
+                                            titleDescription:
+                                                widget.titleDescription!,
+                                            action: widget.action!,
+                                            chapterLength: chapters.length,
+                                            onJumpToCurrent: onJumpToCurrent,
+                                            chapterFilters: ChapterQuickFilters(
+                                              manga: widget.manga!,
+                                              onMore: _showDraggableMenu,
+                                            ),
+                                          ),
+                                          if (isDesktop &&
+                                              widget.itemType == ItemType.manga)
+                                            KoharuDetailStatusBanner(
+                                              manga: widget.manga!,
+                                              chapters: chapters,
+                                            ),
+                                        ],
                                       );
                               }
                               return ChapterListTileWidget(
@@ -432,10 +545,9 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
             builder: (context) {
               final chap = ref.watch(chaptersListStateProvider);
               bool getLength1 = chap.length == 1;
-              bool checkFirstBookmarked =
-                  chap.isNotEmpty && chap.first.isBookmarked! && getLength1;
-              bool checkReadBookmarked =
-                  chap.isNotEmpty && chap.first.isRead! && getLength1;
+              // Labelled by what the buttons do to the whole selection.
+              final bookmarkTarget = bulkChapterTargetBookmarkState(chap);
+              final readTarget = bulkChapterTargetReadState(chap);
               final l10n = l10nLocalizations(context)!;
               final downloadedIds =
                   ref.watch(downloadedChapterIdsProvider).asData?.value ??
@@ -447,20 +559,21 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                 isVisible: isLongPressed,
                 actions: [
                   BottomSelectButton(
-                    tooltip: checkFirstBookmarked
-                        ? l10n.remove_bookmark
-                        : l10n.bookmark,
+                    tooltip: bookmarkTarget
+                        ? l10n.bookmark
+                        : l10n.remove_bookmark,
                     icon: Icon(
-                      checkFirstBookmarked
-                          ? Symbols.bookmark_remove_rounded
-                          : Symbols.bookmark_add_rounded,
+                      bookmarkTarget
+                          ? Symbols.bookmark_add_rounded
+                          : Symbols.bookmark_remove_rounded,
                     ),
                     onPressed: () {
                       final chapters = ref.watch(chaptersListStateProvider);
+                      final bookmark = bulkChapterTargetBookmarkState(chapters);
                       final List<Chapter> updatedChapters = [];
                       final now = DateTime.now().millisecondsSinceEpoch;
                       for (var chapter in chapters) {
-                        chapter.isBookmarked = !chapter.isBookmarked!;
+                        chapter.isBookmarked = bookmark;
                         chapter.updatedAt = now;
                         chapter.manga.value = widget.manga;
                         updatedChapters.add(chapter);
@@ -473,13 +586,13 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                     },
                   ),
                   BottomSelectButton(
-                    tooltip: checkReadBookmarked
-                        ? l10n.mark_as_unread
-                        : l10n.mark_as_read,
+                    tooltip: readTarget
+                        ? l10n.mark_as_read
+                        : l10n.mark_as_unread,
                     icon: Icon(
-                      checkReadBookmarked
-                          ? Symbols.remove_done_rounded
-                          : Symbols.done_all_rounded,
+                      readTarget
+                          ? Symbols.done_all_rounded
+                          : Symbols.remove_done_rounded,
                     ),
                     onPressed: () {
                       final chapters = ref.watch(chaptersListStateProvider);
@@ -523,12 +636,17 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                       tooltip: l10n.mark_below_as_read,
                       icon: const Icon(Symbols.done_rounded),
                       onPressed: () {
-                        int index = chapters.indexOf(chap.first);
+                        final below = chaptersBelow(chapters, chap.first);
+                        if (below.isEmpty) {
+                          ref
+                              .read(isLongPressedStateProvider.notifier)
+                              .update(false);
+                          ref.read(chaptersListStateProvider.notifier).clear();
+                          return;
+                        }
                         final List<Chapter> updatedChapters = [];
                         final now = DateTime.now().millisecondsSinceEpoch;
-                        chapters[index + 1].updateTrackChapterRead(ref);
-                        for (var i = index + 1; i < chapters.length; i++) {
-                          final chapter = chapters[i];
+                        for (final chapter in below) {
                           if (!chapter.isRead!) {
                             chapter.isRead = true;
                             chapter.lastPageRead = "1";
@@ -537,6 +655,12 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                             updatedChapters.add(chapter);
                           }
                         }
+                        // The list may be sorted either way: the row under
+                        // the selection is the lowest chapter when ascending.
+                        highestNumberedChapter(
+                          below,
+                          widget.manga!.name ?? '',
+                        )?.updateTrackChapterRead(ref);
                         chapterRepository.putAllWithManga(
                           updatedChapters,
                           widget.manga!,
@@ -553,14 +677,45 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                       tooltip: l10n.download,
                       icon: const Icon(Symbols.download_rounded),
                       onPressed: () async {
+                        // Leaves selection mode first: queuing takes a write
+                        // per chapter, and the page may be gone by its end.
+                        final selected = ref.read(chaptersListStateProvider);
+                        ref
+                            .read(isLongPressedStateProvider.notifier)
+                            .update(false);
+                        ref.read(chaptersListStateProvider.notifier).clear();
                         await _downloadChaptersWithDestination(
                           context,
+                          selected,
+                        );
+                      },
+                    ),
+                  if (isDesktop &&
+                      widget.itemType == ItemType.manga &&
+                      (ref
+                              .watch(koharuSettingsProvider)
+                              .asData
+                              ?.value
+                              .enabled ??
+                          true))
+                    BottomSelectButton(
+                      tooltip: 'Send to Better Koharu GCP',
+                      icon: const Icon(Symbols.translate_rounded),
+                      onPressed: () async {
+                        final selected = List<Chapter>.from(
                           ref.read(chaptersListStateProvider),
                         );
                         ref
                             .read(isLongPressedStateProvider.notifier)
                             .update(false);
                         ref.read(chaptersListStateProvider.notifier).clear();
+                        if (!context.mounted) return;
+                        await showSendChaptersToKoharuDialog(
+                          context: context,
+                          ref: ref,
+                          manga: widget.manga!,
+                          chapters: selected,
+                        );
                       },
                     ),
                   // show delete button if local archive or downloaded
@@ -642,9 +797,12 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                       Future.delayed(
                                         const Duration(milliseconds: 350),
                                         () {
-                                          mangaRepository.delete(
-                                            widget.manga!.id!,
-                                          );
+                                          // Wiped, not just deleted: its
+                                          // history, updates and per-series
+                                          // settings go with it.
+                                          mangaRepository.wipeMangas([
+                                            widget.manga!,
+                                          ]);
                                         },
                                       );
                                     }

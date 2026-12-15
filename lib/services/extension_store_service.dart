@@ -1,12 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fixnum/fixnum.dart';
 import 'package:http_interceptor/http_interceptor.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/proto/mihon_extension_store.pb.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/utils/log/logger.dart';
-import 'package:mangayomi/utils/error_toast.dart';
 
 class ExtensionStoreFetchResult {
   final String name;
@@ -28,10 +28,9 @@ class ExtensionStoreService {
       try {
         return gzip.decode(bytes);
       } catch (error, stackTrace) {
-        recordError(
-          error,
-          stack: stackTrace,
-          source: 'extension_store_service',
+        AppLogger.log(
+          'ExtensionStoreService: gzip decode failed: $error\n$stackTrace',
+          logLevel: LogLevel.error,
         );
         return bytes;
       }
@@ -39,26 +38,74 @@ class ExtensionStoreService {
     return bytes;
   }
 
+  /// Returns the first non-whitespace byte of [bytes] (skipping an optional
+  /// UTF-8 BOM), or null when the payload is blank.
+  static int? _firstSignificantByte(List<int> bytes) {
+    var i = 0;
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      i = 3;
+    }
+    while (i < bytes.length) {
+      final b = bytes[i];
+      if (b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) return b;
+      i++;
+    }
+    return null;
+  }
+
   /// Fetches store info and extension sources from [indexUrl].
   /// Supports:
   /// 1. Protobuf (.pb) binary index payloads.
   /// 2. JSON index payloads (NetworkExtensionStore or NetworkLegacyExtensionRepo).
   /// 3. Legacy index.min.json payloads.
+  ///
+  /// When [throwOnError] is true, transport failures, non-200 HTTP responses,
+  /// and unparseable payloads throw instead of returning null so callers can
+  /// tell an unreachable repository apart from an empty one without a second
+  /// request.
   static Future<ExtensionStoreFetchResult?> fetchStore(
     String indexUrl,
-    InterceptedClient client,
-  ) async {
+    InterceptedClient client, {
+    bool throwOnError = false,
+  }) async {
     try {
       var currentUrl = indexUrl;
       final response = await client.get(Uri.parse(currentUrl));
-      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      if (response.statusCode != 200) {
+        if (throwOnError) {
+          throw HttpException(
+            'status code ${response.statusCode}',
+            uri: response.request?.url ?? Uri.tryParse(currentUrl),
+          );
+        }
+        return null;
+      }
+      if (response.bodyBytes.isEmpty) {
+        if (throwOnError) {
+          throw FormatException('Empty extension index', currentUrl);
+        }
         return null;
       }
 
       var bytes = _decompressIfGzipped(response.bodyBytes);
-      if (bytes.isEmpty) return null;
+      final firstByte = _firstSignificantByte(bytes);
+      if (firstByte == null) {
+        if (throwOnError) {
+          throw FormatException('Empty extension index', currentUrl);
+        }
+        return null;
+      }
 
-      final firstByte = bytes[0];
+      // HTML error / challenge pages are neither JSON nor protobuf.
+      if (firstByte == 0x3C) {
+        if (throwOnError) {
+          throw FormatException('Not an extension list', currentUrl);
+        }
+        return null;
+      }
 
       // 1. Legacy JSON array: Starts with '[' (0x5B)
       if (firstByte == 0x5B) {
@@ -105,6 +152,7 @@ class ExtensionStoreService {
           bytes,
           name: repoName,
           website: repoWebsite,
+          throwOnError: throwOnError,
         );
       }
 
@@ -126,14 +174,35 @@ class ExtensionStoreService {
           }
 
           // Try parsing JSON NetworkExtensionStore
-          return await _parseJsonNetworkStore(currentUrl, jsonMap, client);
+          return await _parseJsonNetworkStore(
+            currentUrl,
+            jsonMap,
+            client,
+            throwOnError: throwOnError,
+          );
         }
+        if (throwOnError) {
+          throw FormatException('Not an extension list', currentUrl);
+        }
+        return null;
       }
 
       // 3. Binary Protobuf: NetworkExtensionStore
-      return await _parseProtobufStore(currentUrl, bytes, client);
+      return await _parseProtobufStore(
+        currentUrl,
+        bytes,
+        client,
+        throwOnError: throwOnError,
+      );
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'extension_store_service');
+      // Expected offline/DNS/HTTP errors during background repo checks or
+      // probing candidate URLs are handled by callers; keep them in the
+      // verbose log instead of filling Error reports.
+      AppLogger.log(
+        'ExtensionStoreService.fetchStore failed: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
+      if (throwOnError) rethrow;
       return null;
     }
   }
@@ -141,8 +210,9 @@ class ExtensionStoreService {
   static Future<ExtensionStoreFetchResult?> _parseProtobufStore(
     String indexUrl,
     List<int> bytes,
-    InterceptedClient client,
-  ) async {
+    InterceptedClient client, {
+    bool throwOnError = false,
+  }) async {
     try {
       final store = NetworkExtensionStore.fromBuffer(bytes);
       final repoName = store.name.isNotEmpty ? store.name : 'Mihon Repo';
@@ -159,9 +229,17 @@ class ExtensionStoreService {
             .resolve(store.extensionListUrl)
             .toString();
         final listRes = await client.get(Uri.parse(resolvedListUrl));
-        if (listRes.statusCode == 200 && listRes.bodyBytes.isNotEmpty) {
+        if (listRes.statusCode != 200) {
+          if (throwOnError) {
+            throw HttpException(
+              'status code ${listRes.statusCode}',
+              uri: listRes.request?.url ?? Uri.tryParse(resolvedListUrl),
+            );
+          }
+        } else if (listRes.bodyBytes.isNotEmpty) {
           final listBytes = _decompressIfGzipped(listRes.bodyBytes);
-          if (listBytes.isNotEmpty && listBytes[0] == 0x7B) {
+          final listFirst = _firstSignificantByte(listBytes);
+          if (listFirst == 0x7B) {
             // JSON extension list
             final jsonList = jsonDecode(utf8.decode(listBytes));
             if (jsonList is Map && jsonList['extensions'] is List) {
@@ -191,7 +269,11 @@ class ExtensionStoreService {
         sources: sources,
       );
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'extension_store_service');
+      AppLogger.log(
+        'ExtensionStoreService._parseProtobufStore failed: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
+      if (throwOnError) rethrow;
       return null;
     }
   }
@@ -199,13 +281,14 @@ class ExtensionStoreService {
   static Future<ExtensionStoreFetchResult?> _parseJsonNetworkStore(
     String indexUrl,
     Map<String, dynamic> jsonMap,
-    InterceptedClient client,
-  ) async {
+    InterceptedClient client, {
+    bool throwOnError = false,
+  }) async {
     try {
       // 1. Check if it's an Aidoku format repository index (e.g. index.min.json with "sources": [...])
       if (jsonMap['sources'] is List) {
         final aidokuResult = _parseAidokuJsonStore(indexUrl, jsonMap);
-        if (aidokuResult != null && aidokuResult.sources.isNotEmpty) {
+        if (aidokuResult != null) {
           return aidokuResult;
         }
       }
@@ -219,7 +302,7 @@ class ExtensionStoreService {
           (meta?['website'] as String?) ??
           (jsonMap['contact']?['website'] as String?);
 
-      List<dynamic> rawExtensions = [];
+      List<dynamic>? rawExtensions;
 
       if (jsonMap['extensionList']?['extensions'] is List) {
         rawExtensions = jsonMap['extensionList']['extensions'] as List;
@@ -229,13 +312,27 @@ class ExtensionStoreService {
             .resolve(jsonMap['extensionListUrl'] as String)
             .toString();
         final listRes = await client.get(Uri.parse(listUrl));
-        if (listRes.statusCode == 200) {
-          final listBytes = _decompressIfGzipped(listRes.bodyBytes);
-          final jsonList = jsonDecode(utf8.decode(listBytes));
-          if (jsonList is Map && jsonList['extensions'] is List) {
-            rawExtensions = jsonList['extensions'] as List;
+        if (listRes.statusCode != 200) {
+          if (throwOnError) {
+            throw HttpException(
+              'status code ${listRes.statusCode}',
+              uri: listRes.request?.url ?? Uri.tryParse(listUrl),
+            );
           }
+          return null;
         }
+        final listBytes = _decompressIfGzipped(listRes.bodyBytes);
+        final jsonList = jsonDecode(utf8.decode(listBytes));
+        if (jsonList is Map && jsonList['extensions'] is List) {
+          rawExtensions = jsonList['extensions'] as List;
+        }
+      }
+
+      if (rawExtensions == null) {
+        if (throwOnError) {
+          throw FormatException('Not an extension list', indexUrl);
+        }
+        return null;
       }
 
       final sources = _convertJsonExtensionsToSources(indexUrl, rawExtensions);
@@ -247,7 +344,11 @@ class ExtensionStoreService {
         sources: sources,
       );
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'extension_store_service');
+      AppLogger.log(
+        'ExtensionStoreService._parseJsonNetworkStore failed: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
+      if (throwOnError) rethrow;
       return null;
     }
   }
@@ -332,7 +433,10 @@ class ExtensionStoreService {
         sources: sources,
       );
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'extension_store_service');
+      AppLogger.log(
+        'ExtensionStoreService._parseAidokuJsonStore failed: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
       return null;
     }
   }
@@ -342,10 +446,16 @@ class ExtensionStoreService {
     List<int> bytes, {
     String? name,
     String? website,
+    bool throwOnError = false,
   }) {
     try {
       final jsonList = jsonDecode(utf8.decode(bytes));
-      if (jsonList is! List) return null;
+      if (jsonList is! List) {
+        if (throwOnError) {
+          throw FormatException('Not an extension list', indexUrl);
+        }
+        return null;
+      }
 
       final repoBaseUrl = indexUrl.replaceAll(RegExp(r'/[^/]+\.json$'), '');
       final sources = <Source>[];
@@ -528,10 +638,9 @@ class ExtensionStoreService {
             sources.add(src);
           }
         } catch (error, stackTrace) {
-          recordError(
-            error,
-            stack: stackTrace,
-            source: 'extension_store_service',
+          AppLogger.log(
+            'ExtensionStoreService: skipping malformed source entry: $error\n$stackTrace',
+            logLevel: LogLevel.warning,
           );
         }
       }
@@ -581,7 +690,11 @@ class ExtensionStoreService {
         sources: sources,
       );
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'extension_store_service');
+      AppLogger.log(
+        'ExtensionStoreService._parseLegacyJsonStore failed: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
+      if (throwOnError) rethrow;
       return null;
     }
   }
@@ -846,6 +959,14 @@ class ExtensionStoreService {
       sources: sourcesList.map((s) {
         final srcMap = s as Map<String, dynamic>;
         return ExtensionStoreSource(
+          // The id makes each source's row: without it every source of the
+          // repository took the default 0 and they all shared one. Protobuf's
+          // JSON mapping writes an int64 as a string.
+          id: switch (srcMap['id']) {
+            final int v => Int64(v),
+            final String v => Int64.tryParseInt(v),
+            _ => null,
+          },
           name: srcMap['name'] as String?,
           language:
               (srcMap['language'] as String?) ?? (srcMap['lang'] as String?),

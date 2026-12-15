@@ -21,6 +21,7 @@ Future<bool> showShioriConfirm(
     builder: (dialogContext) => ShioriDialog(
       title: title,
       content: message == null ? null : Text(message),
+      scrollable: true,
       actions: [
         ShioriButton.quiet(
           label:
@@ -47,6 +48,7 @@ class ShioriDialog extends StatelessWidget {
     required this.title,
     this.content,
     this.actions = const [],
+    this.scrollable = false,
   });
 
   final String title;
@@ -55,10 +57,17 @@ class ShioriDialog extends StatelessWidget {
   /// Laid out at the end, the primary action last.
   final List<Widget> actions;
 
+  /// Scrolls the title and content, with the actions kept in view, when
+  /// the height runs short: a keyboard or large text on a small screen.
+  /// Off by default, for content that scrolls itself, such as a list,
+  /// which cannot sit inside another scroll view.
+  final bool scrollable;
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.shiori;
     return AlertDialog(
+      scrollable: scrollable,
       backgroundColor: tokens.color.ink1,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(

@@ -12,6 +12,7 @@ import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/downloaded_chapter.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/isolate_service.dart';
+import 'package:mangayomi/services/source_not_installed.dart';
 import 'package:mangayomi/services/torrent_server.dart';
 import 'package:mangayomi/utils/utils.dart';
 import 'package:mangayomi/utils/extensions/string_extensions.dart';
@@ -170,6 +171,9 @@ Future<(List<Video>, bool, List<String>, Directory?)> getVideoList(
       return (torrentList, false, infoHashes, mpvDirectory);
     }
 
+    if (source == null) {
+      throw SourceNotInstalledException(episode.manga.value!.source!);
+    }
     // Some sources probe several hosts and keep the ones that succeed. Wait
     // for that aggregate result before asking the user to solve one failed
     // host's Cloudflare challenge.

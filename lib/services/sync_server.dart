@@ -337,7 +337,7 @@ class SyncServer extends _$SyncServer {
           // One awaited write for both: see Synching.setSynced for why two
           // back-to-back setters here silently lost `since`.
           await notifier.setSynced(
-            since: syncedAt,
+            since: changed?.sinceAfter(syncedAt) ?? syncedAt,
             lastSync: DateTime.now().millisecondsSinceEpoch,
           );
           await changed?.clearUploaded(notifier);

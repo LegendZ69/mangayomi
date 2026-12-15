@@ -17,17 +17,18 @@ class UpdateRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Update? getByClientId(int clientId) => isar.updates
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  // Indexed, as in ChapterRepository.getByClientId.
+  Update? getByClientId(int clientId) =>
+      isar.updates.where().clientIdEqualTo(clientId).findFirstSync() ??
+      isar.updates.getSync(clientId);
 
+  // Through the mangaId index: sync calls this for every chapter and update
+  // it applies, and a filter would walk every update each time.
   Update? findByMangaIdAndChapterName(int? mangaId, String? chapterName) => isar
       .updates
-      .filter()
+      .where()
       .mangaIdEqualTo(mangaId)
+      .filter()
       .chapterNameEqualTo(chapterName)
       .findFirstSync();
 
@@ -39,6 +40,12 @@ class UpdateRepository {
   List<Update> getAllByMangaId(int? mangaId) => mangaId == null
       ? const []
       : isar.updates.where().mangaIdEqualTo(mangaId).findAllSync();
+
+  /// How many updates [mangaId] has, counted on the index: a library update
+  /// compares it before and after each series to say what it found.
+  int countByMangaId(int? mangaId) => mangaId == null
+      ? 0
+      : isar.updates.where().mangaIdEqualTo(mangaId).countSync();
 
   /// The updates of [itemType] whose chapter is still unread: what the tab's
   /// count shows, as the navigation badge counts across every type.
@@ -85,15 +92,22 @@ class UpdateRepository {
       .chapter((c) => c.not().isReadEqualTo(true))
       .watch(fireImmediately: true);
 
-  Stream<List<Update>> watchByMangaIds(List<int> mangaIds) => isar.updates
-      .filter()
-      .anyOf(mangaIds, (q, int id) => q.mangaIdEqualTo(id))
-      .watch(fireImmediately: true);
+  // No id matches no update: anyOf over an empty list adds no condition, so
+  // the query would return every update (an item type with no series, or a
+  // search that matches none, listed all of them).
+  Stream<List<Update>> watchByMangaIds(List<int> mangaIds) => mangaIds.isEmpty
+      ? Stream.value(const <Update>[])
+      : isar.updates
+            .filter()
+            .anyOf(mangaIds, (q, int id) => q.mangaIdEqualTo(id))
+            .watch(fireImmediately: true);
 
-  int countByMangaIds(List<int> mangaIds) => isar.updates
-      .filter()
-      .anyOf(mangaIds, (q, id) => q.mangaIdEqualTo(id))
-      .countSync();
+  int countByMangaIds(List<int> mangaIds) => mangaIds.isEmpty
+      ? 0
+      : isar.updates
+            .filter()
+            .anyOf(mangaIds, (q, id) => q.mangaIdEqualTo(id))
+            .countSync();
 
   // Records sync outbox entries for each id first (its own transaction,
   // matching the original two-step shape), then deletes the rows.

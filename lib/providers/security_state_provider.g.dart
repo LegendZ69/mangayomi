@@ -101,7 +101,7 @@ final class AppUnlockedStateProvider
   }
 }
 
-String _$appUnlockedStateHash() => r'2499c5d44ffbb889517ac8a87e6aa42a129edaa1';
+String _$appUnlockedStateHash() => r'5329c46383962fe7ec647421fca88618411ef8ed';
 
 /// Tracks whether the app is currently unlocked.
 /// Resets to false when app goes to background (if lock is enabled).

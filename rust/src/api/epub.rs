@@ -86,9 +86,15 @@ fn parse_epub_with_doc<R: Read + Seek>(
                     .map(|(c, _)| c)
                     .unwrap_or_default();
 
-                // Try to find chapter name from TOC
-                let chapter_name = find_chapter_name_from_toc(&toc, &item.idref)
-                    .unwrap_or_else(|| format!("Chapter {}", idx + 1));
+                // Try to find chapter name from TOC, by the file the
+                // spine id stands for
+                let resource_path = doc
+                    .resources
+                    .get(&item.idref)
+                    .map(|r| r.path.to_string_lossy().to_string());
+                let chapter_name =
+                    find_chapter_name_from_toc(&toc, resource_path.as_deref(), &item.idref)
+                        .unwrap_or_else(|| format!("Chapter {}", idx + 1));
 
                 EpubChapter {
                     name: chapter_name,
@@ -157,19 +163,22 @@ fn extract_resources_from_archive<R: Read + Seek>(
             .map_err(|e| format!("Cannot read archive entry: {}", e))?;
 
         let name = file.name().to_string();
+        // Older converters write `Images/P001.JPG`; the extension is
+        // matched without case, as in rar.rs.
+        let lower = name.to_ascii_lowercase();
 
-        if name.ends_with(".css") {
+        if lower.ends_with(".css") {
             let mut content = Vec::new();
             file.read_to_end(&mut content)
                 .map_err(|e| format!("Cannot read CSS file: {}", e))?;
 
             stylesheets.push(EpubResource { name, content });
-        } else if name.ends_with(".jpg")
-            || name.ends_with(".jpeg")
-            || name.ends_with(".png")
-            || name.ends_with(".gif")
-            || name.ends_with(".svg")
-            || name.ends_with(".webp")
+        } else if lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".png")
+            || lower.ends_with(".gif")
+            || lower.ends_with(".svg")
+            || lower.ends_with(".webp")
         {
             let mut content = Vec::new();
             file.read_to_end(&mut content)
@@ -182,23 +191,48 @@ fn extract_resources_from_archive<R: Read + Seek>(
     Ok((stylesheets, images))
 }
 
-/// Helper function to find chapter name from TOC by resource ID
-/// Recursively searches through navigation points to match the chapter ID
-fn find_chapter_name_from_toc(toc: &[epub::doc::NavPoint], resource_id: &str) -> Option<String> {
-    for nav_point in toc {
-        let path_str = nav_point.content.to_string_lossy();
+/// Helper function to find chapter name from TOC for a spine item
+/// The TOC points at files, so the item's manifest path is compared with each
+/// entry's target (without its `#fragment`). A substring match of the id
+/// named the wrong chapter: `c1` is part of `Text/c10.xhtml`.
+fn find_chapter_name_from_toc(
+    toc: &[epub::doc::NavPoint],
+    resource_path: Option<&str>,
+    resource_id: &str,
+) -> Option<String> {
+    if let Some(path) = resource_path {
+        let path = normalize_toc_path(path);
+        if let Some(found) = find_toc_label(toc, &|target| target == path) {
+            return Some(found);
+        }
+    }
+    // No entry for that path (or no manifest item, or a TOC that spells the
+    // path differently): an entry for the file named exactly like the id.
+    find_toc_label(toc, &|target| {
+        Path::new(target).file_stem().and_then(|s| s.to_str()) == Some(resource_id)
+    })
+}
 
-        // Check if this TOC entry matches the resource ID
-        if path_str.contains(resource_id) || path_str.ends_with(&format!("{}.xhtml", resource_id)) {
+/// Depth-first search for the first TOC entry whose target matches.
+fn find_toc_label(toc: &[epub::doc::NavPoint], matches: &dyn Fn(&str) -> bool) -> Option<String> {
+    for nav_point in toc {
+        let content = nav_point.content.to_string_lossy();
+        let target = normalize_toc_path(content.split('#').next().unwrap_or_default());
+        if matches(&target) {
             return Some(nav_point.label.clone());
         }
 
         // Recursively search in children
-        if let Some(found_name) = find_chapter_name_from_toc(&nav_point.children, resource_id) {
+        if let Some(found_name) = find_toc_label(&nav_point.children, matches) {
             return Some(found_name);
         }
     }
     None
+}
+
+/// Manifest paths use `/`; TOC paths are joined with the platform separator.
+fn normalize_toc_path(path: &str) -> String {
+    path.replace('\\', "/")
 }
 
 /// Get chapter content from EPUB by path
@@ -211,4 +245,96 @@ pub fn get_chapter_content(epub_path: String, chapter_path: String) -> Result<St
         .ok_or_else(|| format!("Failed to read chapter: {}", chapter_path))?;
 
     Ok(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    /// A minimal EPUB 2: spine `c1`, `c10`, `ch003_xhtml`; the NCX lists
+    /// `c10.xhtml` and `ch003.xhtml` but not `c1.xhtml`.
+    fn sample_epub() -> Vec<u8> {
+        let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Sample</dc:title>
+    <dc:identifier id="id">sample</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="Text/c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c10" href="Text/c10.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch003_xhtml" href="Text/ch003.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img" href="Images/P001.JPG" media-type="image/jpeg"/>
+    <item id="css" href="Styles/Book.CSS" media-type="text/css"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="c1"/>
+    <itemref idref="c10"/>
+    <itemref idref="ch003_xhtml"/>
+  </spine>
+</package>"#;
+        let ncx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <docTitle><text>Sample</text></docTitle>
+  <navMap>
+    <navPoint id="n1" playOrder="1">
+      <navLabel><text>The Tenth</text></navLabel>
+      <content src="Text/c10.xhtml#start"/>
+    </navPoint>
+    <navPoint id="n2" playOrder="2">
+      <navLabel><text>The Third</text></navLabel>
+      <content src="Text/ch003.xhtml"/>
+    </navPoint>
+  </navMap>
+</ncx>"#;
+        let container = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+        let page = |t: &str| {
+            format!("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>{t}</p></body></html>")
+        };
+        let files: Vec<(&str, Vec<u8>)> = vec![
+            ("mimetype", b"application/epub+zip".to_vec()),
+            ("META-INF/container.xml", container.as_bytes().to_vec()),
+            ("OEBPS/content.opf", opf.as_bytes().to_vec()),
+            ("OEBPS/toc.ncx", ncx.as_bytes().to_vec()),
+            ("OEBPS/Text/c1.xhtml", page("one").into_bytes()),
+            ("OEBPS/Text/c10.xhtml", page("ten").into_bytes()),
+            ("OEBPS/Text/ch003.xhtml", page("three").into_bytes()),
+            ("OEBPS/Images/P001.JPG", vec![0xFF, 0xD8, 0xFF, 0xD9]),
+            ("OEBPS/Styles/Book.CSS", b"p { margin: 0 }".to_vec()),
+        ];
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in files {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn chapter_names_come_from_the_toc_entry_for_their_file() {
+        let book = parse_epub_from_bytes(sample_epub(), true).unwrap();
+        let names: Vec<&str> = book.chapters.iter().map(|c| c.name.as_str()).collect();
+        // `c1` is not in the TOC and must not take `c10.xhtml`'s title; the
+        // Pandoc-style id `ch003_xhtml` resolves through its manifest path.
+        assert_eq!(names, vec!["Chapter 1", "The Tenth", "The Third"]);
+    }
+
+    #[test]
+    fn resources_with_upper_case_extensions_are_extracted() {
+        let book = parse_epub_from_bytes(sample_epub(), true).unwrap();
+        let images: Vec<&str> = book.images.iter().map(|r| r.name.as_str()).collect();
+        let styles: Vec<&str> = book.stylesheets.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(images, vec!["OEBPS/Images/P001.JPG"]);
+        assert_eq!(styles, vec!["OEBPS/Styles/Book.CSS"]);
+    }
 }

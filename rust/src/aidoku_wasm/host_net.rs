@@ -196,7 +196,9 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
         "send_all",
         |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> i32 {
             let mem = caller.data().memory.unwrap();
-            let count = (len as usize).min(1024);
+            // A negative length is no list at all: the codes are written back
+            // over the slots read, so it must not become 1024 of them.
+            let count = (len.max(0) as usize).min(1024);
             let mut descriptors = Vec::with_capacity(count);
             for i in 0..count {
                 match memory::read_i32(mem, &caller, ptr + (i as i32) * 4) {
@@ -204,13 +206,36 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                     Err(_) => return -1,
                 }
             }
-            for d in descriptors {
-                let code = send_one(&mut caller, d);
-                if code != 0 {
-                    return code;
-                }
+            // Every request is sent, together, and each one's result code is
+            // written back over its descriptor, which is where the source
+            // reads which ones failed (as the Dart engine did).
+            let prepared: Vec<_> = descriptors
+                .iter()
+                .map(|&d| prepare_request(&caller, d))
+                .collect();
+            let handler = caller.data().request_handler.clone();
+            let handle = caller.data().tokio_handle.clone();
+            let responses = handle.block_on(futures_util::future::join_all(
+                prepared
+                    .iter()
+                    .filter_map(|p| p.as_ref().ok())
+                    .map(|data| handler(data.clone())),
+            ));
+            let mut responses = responses.into_iter();
+            let mut failed = false;
+            for (i, (d, p)) in descriptors.iter().zip(prepared).enumerate() {
+                let code = match p {
+                    Ok(_) => store_response(&mut caller, *d, responses.next().unwrap_or_default()),
+                    Err(code) => code,
+                };
+                failed |= code != 0;
+                let _ = memory::write_i32(mem, &mut caller, ptr + (i as i32) * 4, code);
             }
-            0
+            if failed {
+                -10
+            } else {
+                0
+            }
         },
     )?;
 
@@ -348,11 +373,22 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
 }
 
 fn send_one(caller: &mut Caller<'_, HostState>, desc: i32) -> i32 {
+    let request_data = match prepare_request(caller, desc) {
+        Ok(data) => data,
+        Err(code) => return code,
+    };
+    let handler = caller.data().request_handler.clone();
+    let handle = caller.data().tokio_handle.clone();
+    let response = handle.block_on(handler(request_data));
+    store_response(caller, desc, response)
+}
+
+fn prepare_request(caller: &Caller<'_, HostState>, desc: i32) -> Result<NetRequestData, i32> {
     let (method, url, headers, body, timeout) = match caller.data().store.get(desc) {
         Some(StoredValue::NetRequest(req)) => {
             let url = match &req.url {
                 Some(u) => u.clone(),
-                None => return -9,
+                None => return Err(-9),
             };
             (
                 req.method,
@@ -362,21 +398,19 @@ fn send_one(caller: &mut Caller<'_, HostState>, desc: i32) -> i32 {
                 req.timeout,
             )
         }
-        _ => return -1,
+        _ => return Err(-1),
     };
 
-    let request_data = NetRequestData {
+    Ok(NetRequestData {
         method: method.as_str().to_string(),
         url,
         headers: headers,
         body,
         timeout_ms: timeout.as_millis() as u64,
-    };
+    })
+}
 
-    let handler = caller.data().request_handler.clone();
-    let handle = caller.data().tokio_handle.clone();
-    let response = handle.block_on(handler(request_data));
-
+fn store_response(caller: &mut Caller<'_, HostState>, desc: i32, response: NetResponseData) -> i32 {
     match caller.data_mut().store.get_mut(desc) {
         Some(StoredValue::NetRequest(req)) => {
             let is_err = response.error.is_some();

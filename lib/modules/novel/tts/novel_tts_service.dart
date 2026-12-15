@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -58,6 +59,15 @@ class NovelTtsService {
   String? _language;
   DateTime? _manualInterruptionUntil;
 
+  /// Whether the engine has begun an utterance since the last manual stop.
+  /// A completion before it is the stopped one's; after it, the new one's,
+  /// which a short line ("Yes.") reaches well within the window.
+  bool _startedSinceInterruption = false;
+
+  /// Bumped by [stop] and by each [speak]: a [speak] still waiting on the
+  /// engine when either lands gives up instead of starting after it.
+  int _speakGeneration = 0;
+
   Future<void> _ensureInitialized() async {
     if (!_isSupported) return;
     if (_flutterTts != null) return;
@@ -65,8 +75,12 @@ class NovelTtsService {
     // instead of leaving _flutterTts non-null with nothing wired up.
     final tts = FlutterTts();
     try {
+      tts.setStartHandler(() => _startedSinceInterruption = true);
+      // Android reports a resume after its pause (a stop) as a continue.
+      tts.setContinueHandler(() => _startedSinceInterruption = true);
+
       tts.setCompletionHandler(() {
-        if (_isManualInterruptionActive) return;
+        if (_isManualInterruptionActive && !_startedSinceInterruption) return;
         _onParagraphComplete();
       });
 
@@ -121,6 +135,7 @@ class NovelTtsService {
 
   void _markManualInterruption() {
     _manualInterruptionUntil = DateTime.now().add(_manualInterruptionWindow);
+    _startedSinceInterruption = false;
   }
 
   Future<void> _stopCurrentUtterance() async {
@@ -142,8 +157,24 @@ class NovelTtsService {
     _pausedNatively = false;
   }
 
+  static const _blockTags = {
+    'p',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'li',
+    'blockquote',
+    'div',
+  };
+
+  /// Marks the spans [_wrapLooseText] makes, which are paragraphs too.
+  static const _unitAttribute = 'data-tts-unit';
+
   static const _blockSelector =
-      'p, h1, h2, h3, h4, h5, h6, li, blockquote, div';
+      'p, h1, h2, h3, h4, h5, h6, li, blockquote, div, span[$_unitAttribute]';
 
   List<String> extractParagraphs(String htmlContent) {
     final doc = html_parser.parse(htmlContent);
@@ -153,6 +184,7 @@ class NovelTtsService {
     final text = body.text.trim();
     if (text.isEmpty) return [];
 
+    _wrapLooseText(body);
     final blocks = _getLeafBlocks(body);
     final paragraphs = <String>[];
     for (final block in blocks) {
@@ -196,6 +228,18 @@ class NovelTtsService {
     await _flutterTts!.setLanguage(language);
   }
 
+  /// Back to the device's language. The engine keeps the last one it was
+  /// given, so forgetting ours alone went on speaking it until a restart.
+  Future<void> clearLanguage() async {
+    _language = null;
+    if (!_isSupported) return;
+    await _ensureInitialized();
+    final locale = PlatformDispatcher.instance.locale;
+    final result = await _flutterTts!.setLanguage(locale.toLanguageTag());
+    // A region the engine has no voice for: the language alone.
+    if (result != 1) await _flutterTts!.setLanguage(locale.languageCode);
+  }
+
   Future<void> setVoice(Map<String, String> voice) async {
     if (!_isSupported) return;
     await _ensureInitialized();
@@ -226,7 +270,9 @@ class NovelTtsService {
       _setState(TtsState.stopped);
       return;
     }
+    final generation = ++_speakGeneration;
     await _ensureInitialized();
+    if (generation != _speakGeneration) return;
     _paragraphs = extractParagraphs(htmlContent);
     if (_paragraphs.isEmpty) return;
 
@@ -242,6 +288,9 @@ class NovelTtsService {
     if (_language != null) {
       await _flutterTts!.setLanguage(_language!);
     }
+    // Stopped (the reader closed, the bar toggled off) while the engine was
+    // set up: nothing is left to stop what would start now.
+    if (generation != _speakGeneration) return;
 
     _setState(TtsState.playing);
     _emitIndex(_currentIndex);
@@ -326,6 +375,7 @@ class NovelTtsService {
   }
 
   Future<void> stop() async {
+    _speakGeneration++;
     _setState(TtsState.stopped);
     _currentIndex = 0;
     _resetWordProgress();
@@ -377,6 +427,7 @@ class NovelTtsService {
   }
 
   Future<void> dispose() async {
+    _speakGeneration++;
     _setState(TtsState.stopped);
     if (!_isSupported) {
       _paragraphs = [];
@@ -404,6 +455,8 @@ class NovelTtsService {
     final body = doc.body;
     if (body == null) return (htmlContent, 0);
 
+    // The same paragraphs as [extractParagraphs], so the indices agree.
+    _wrapLooseText(body);
     final blocks = _getReadableBlocks(body);
     if (blocks.isEmpty) return (htmlContent, 0);
 
@@ -503,6 +556,45 @@ class NovelTtsService {
 
   List<dom.Element> _getReadableBlocks(dom.Element root) {
     return _getLeafBlocks(root);
+  }
+
+  /// Wraps each run of text beside a `<br>` or a child block in a span of
+  /// its own, inline so the page looks the same. Without it, a chapter of
+  /// bare text and `<br>`s, inside the reader's wrapper div, was one
+  /// paragraph (too long for Android's engine to speak at all), and text
+  /// beside `<p>`s was never read.
+  void _wrapLooseText(dom.Element root) {
+    bool isBlock(dom.Node node) =>
+        node is dom.Element &&
+        (_blockTags.contains(node.localName) ||
+            node.querySelector(_blockSelector) != null);
+    bool splitsRuns(dom.Node node) =>
+        isBlock(node) || (node is dom.Element && node.localName == 'br');
+
+    for (final container in [root, ...root.querySelectorAll(_blockSelector)]) {
+      final nodes = container.nodes.toList();
+      if (!nodes.any(splitsRuns)) continue;
+      var run = <dom.Node>[];
+      void flush() {
+        if (run.any((node) => (node.text ?? '').trim().isNotEmpty)) {
+          final unit = dom.Element.tag('span')..attributes[_unitAttribute] = '';
+          container.insertBefore(unit, run.first);
+          for (final node in run) {
+            unit.append(node);
+          }
+        }
+        run = [];
+      }
+
+      for (final node in nodes) {
+        if (splitsRuns(node)) {
+          flush();
+        } else {
+          run.add(node);
+        }
+      }
+      flush();
+    }
   }
 
   /// Return only "leaf" block elements — blocks that don't contain other

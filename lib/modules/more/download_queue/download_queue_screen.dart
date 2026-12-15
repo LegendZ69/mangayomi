@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +24,19 @@ class DownloadQueueScreen extends ConsumerStatefulWidget {
 }
 
 class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
+  /// The queued ids last checked for a chapter and a series, and those that
+  /// had both. Progress is saved every half second per running download and
+  /// each save emits the whole queue again; reading two links per queued
+  /// chapter each time is two synchronous Isar queries apiece on the UI
+  /// thread, so the check runs only when the set of queued ids changes.
+  Set<int> _checkedIds = const {};
+  Set<int> _validIds = const {};
+
+  /// The order just dropped or picked, until it is saved: the list is
+  /// sorted by the saved one, which still holds the old order while the
+  /// write waits behind the downloads' progress writes.
+  List<int>? _pendingOrder;
+
   @override
   Widget build(BuildContext context) {
     final l10n = l10nLocalizations(context)!;
@@ -55,18 +69,30 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
         }
         // Filter out orphaned downloads (chapter or manga deleted) and auto-
         // clean their records.
-        final orphanIds = <int>[];
-        final valid = <Download>[];
-        for (final d in snapshot.data!) {
-          if (d.chapter.value == null || d.chapter.value?.manga.value == null) {
-            if (d.id != null) orphanIds.add(d.id!);
-          } else {
-            valid.add(d);
+        final pending = snapshot.data!;
+        // watchPending() only lists downloads with an id.
+        final ids = {for (final d in pending) d.id!};
+        if (!setEquals(ids, _checkedIds)) {
+          final orphanIds = <int>[];
+          final validIds = <int>{};
+          for (final d in pending) {
+            if (d.chapter.value == null ||
+                d.chapter.value?.manga.value == null) {
+              orphanIds.add(d.id!);
+            } else {
+              validIds.add(d.id!);
+            }
+          }
+          _checkedIds = ids;
+          _validIds = validIds;
+          if (orphanIds.isNotEmpty) {
+            downloadRepository.deleteAll(orphanIds);
           }
         }
-        if (orphanIds.isNotEmpty) {
-          downloadRepository.deleteAll(orphanIds);
-        }
+        final valid = [
+          for (final d in pending)
+            if (_validIds.contains(d.id)) d,
+        ];
         if (valid.isEmpty) {
           return Scaffold(
             appBar: AppBar(
@@ -88,7 +114,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
             ),
           );
         }
-        final entries = DownloadQueueOrder.sorted(valid);
+        final entries = _inPendingOrder(DownloadQueueOrder.sorted(valid));
         return Scaffold(
           appBar: AppBar(
             title: Row(
@@ -136,12 +162,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
               final ids = entries.map((e) => e.id!).toList();
               final moved = ids.removeAt(oldIndex);
               ids.insert(newIndex, moved);
-              // Rebuilt at once so the row stays where it was dropped, and
-              // again once the order is saved, which the list is sorted by.
-              setState(() {});
-              DownloadQueueOrder.setOrder(ids).then((_) {
-                if (mounted) setState(() {});
-              });
+              _saveOrder(ids);
             },
             itemBuilder: (context, index) {
               final element = entries[index];
@@ -151,6 +172,28 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
         );
       },
     );
+  }
+
+  /// Shows [ids] as the queue order at once, so a dropped row stays where it
+  /// was dropped, and saves it; the saved order takes over once written.
+  void _saveOrder(List<int> ids) {
+    setState(() => _pendingOrder = ids);
+    DownloadQueueOrder.setOrder(ids).whenComplete(() {
+      if (!mounted) return;
+      // A later drop's order stays until its own write lands.
+      setState(() {
+        if (identical(_pendingOrder, ids)) _pendingOrder = null;
+      });
+    });
+  }
+
+  /// [sorted] in [_pendingOrder] while there is one: the ids it lists
+  /// first, in its order, then the rest as they were.
+  List<Download> _inPendingOrder(List<Download> sorted) {
+    final order = _pendingOrder;
+    if (order == null) return sorted;
+    final byId = {for (final d in sorted) d.id!: d};
+    return [for (final id in order) ?byId.remove(id), ...byId.values];
   }
 
   Future<void> _resumeAll(List<Download> entries) async {
@@ -322,7 +365,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
         };
         // The gate re-reads this order before each start, so the downloads
         // still waiting follow it at once.
-        DownloadQueueOrder.setOrder(
+        _saveOrder(
           DownloadQueueOrder.move(
             [for (final e in entries) e.id!],
             series ? seriesIds.contains : (id) => id == element.id,
@@ -330,9 +373,7 @@ class _DownloadQueueScreenState extends ConsumerState<DownloadQueueScreen> {
                 action == _QueueAction.moveToTop ||
                 action == _QueueAction.moveSeriesToTop,
           ),
-        ).then((_) {
-          if (mounted) setState(() {});
-        });
+        );
       case _QueueAction.cancel:
         if (element.chapter.value != null) {
           element.chapter.value!.cancelDownloads(element.id!);

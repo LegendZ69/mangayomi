@@ -91,6 +91,19 @@ impl GlobalStore {
         }
     }
 
+    /// The descriptor the next stored value gets; every value stored after
+    /// this call has one at least this large.
+    pub fn next_descriptor(&self) -> i32 {
+        self.next
+    }
+
+    /// Removes every value stored since `mark` was read from
+    /// [`next_descriptor`](Self::next_descriptor).
+    pub fn remove_since(&mut self, mark: i32) {
+        self.storage.retain(|&desc, _| desc < mark);
+        self.next = self.next.min(mark);
+    }
+
     pub fn clear(&mut self) {
         self.storage.clear();
         self.next = 1;

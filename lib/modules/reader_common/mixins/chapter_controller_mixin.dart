@@ -36,11 +36,11 @@ mixin ChapterControllerMixin {
   bool get incognitoMode => settingsRepository.current.incognitoMode!;
 
   bool get hasNextChapter {
-    final idx = getChapterIndex();
-    return idx.$1 < getChaptersLength(idx.$2) - 1;
+    final (index, list, _) = _locateChapter();
+    return index < list.length - 1;
   }
 
-  bool get hasPreviousChapter => getChapterIndex().$1 > 0;
+  bool get hasPreviousChapter => _locateChapter().$1 > 0;
 
   Settings getIsarSetting() => settingsRepository.current;
 
@@ -52,39 +52,44 @@ mixin ChapterControllerMixin {
   // Chapter / episode navigation
   // ---------------------------------------------------------------------------
 
-  (int, bool) getChapterIndex() => _chapterIndexWithOffset(0);
+  (int, bool) getChapterIndex() {
+    final (index, _, filtered) = _locateChapter();
+    return (index, filtered);
+  }
+
   Chapter getPrevChapter() => _chapterWithOffset(-1);
   Chapter getNextChapter() => _chapterWithOffset(1);
 
-  /// Finds this [chapter] in either the filtered list or the raw list and
-  /// returns [index + offset]. The boolean indicates whether the filtered list
-  /// was used (true) or the full list (false).
-  (int, bool) _chapterIndexWithOffset(int offset) {
+  /// Finds this [chapter] in either the filtered list or the raw list, and
+  /// returns its index with that list. The boolean indicates whether the
+  /// filtered list was used (true) or the full list (false). The list is
+  /// built once per call: building it sorts the whole series, and the
+  /// readers ask on every rebuild.
+  (int, List<Chapter>, bool) _locateChapter() {
     final manga = getManga();
 
     int? findIn(List<Chapter> list) {
       for (var i = 0; i < list.length; i++) {
-        if (list[i].id == chapter.id) return i + offset;
+        if (list[i].id == chapter.id) return i;
       }
       return null;
     }
 
-    final index = findIn(manga.getChapterListForReading(current: chapter));
-    if (index != null) return (index, true);
+    final filtered = manga.getChapterListForReading(current: chapter);
+    final index = findIn(filtered);
+    if (index != null) return (index, filtered, true);
     // Fallback to raw list if chapter was filtered out.
     final all = manga.chapters.toList();
-    return (findIn(all)!, false);
+    return (findIn(all)!, all, false);
   }
 
   Chapter _chapterWithOffset(int offset) {
-    final idx = _chapterIndexWithOffset(offset);
-    final list = idx.$2
-        ? getManga().getChapterListForReading(current: chapter)
-        : getManga().chapters.toList();
-    if (idx.$1 < 0 || idx.$1 >= list.length) {
+    final (index, list, _) = _locateChapter();
+    final target = index + offset;
+    if (target < 0 || target >= list.length) {
       throw RangeError('No chapter at offset $offset from ${chapter.id}');
     }
-    return list[idx.$1];
+    return list[target];
   }
 
   int getChaptersLength(bool isInFilterList) => isInFilterList
@@ -100,16 +105,25 @@ mixin ChapterControllerMixin {
   ///
   /// [elapsedSeconds] accumulates watch/reading time; pass 0 to skip that
   /// field (the caller is responsible for tracking wall-clock deltas).
-  Future<void> setHistoryUpdate({int elapsedSeconds = 0}) async {
+  ///
+  /// [moveToChapter] false adds the time only, and leaves the entry on the
+  /// chapter it names: a reader replaced by the next chapter's is disposed
+  /// after the new one has written its own chapter there.
+  Future<void> setHistoryUpdate({
+    int elapsedSeconds = 0,
+    bool moveToChapter = true,
+  }) async {
     if (incognitoMode) return;
     // Final history saving may outlive provider disposal (it awaits two writes).
     final release = chapterRepository.retainForReading(chapter);
     try {
       final manga = getManga();
 
-      final m = chapter.manga.value!;
-      m.lastRead = DateTime.now().millisecondsSinceEpoch;
-      await mangaRepository.save(m);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      manga.lastRead = now;
+      // Not the manga as loaded when the reader opened, written whole: that
+      // would put back what a library update or a sync changed since.
+      await mangaRepository.touchLastRead(manga.id!, now);
 
       final isEmpty = historyRepository.isEmptyForManga(manga.id);
 
@@ -122,10 +136,13 @@ mixin ChapterControllerMixin {
           chapterId: chapter.id,
         )..chapter.value = chapter;
       } else {
-        history = historyRepository.findFirstByMangaId(manga.id)!
-          ..chapterId = chapter.id
-          ..chapter.value = chapter
-          ..date = DateTime.now().millisecondsSinceEpoch.toString();
+        history = historyRepository.findFirstByMangaId(manga.id)!;
+        if (moveToChapter) {
+          history
+            ..chapterId = chapter.id
+            ..chapter.value = chapter
+            ..date = DateTime.now().millisecondsSinceEpoch.toString();
+        }
       }
 
       if (elapsedSeconds > 0) {

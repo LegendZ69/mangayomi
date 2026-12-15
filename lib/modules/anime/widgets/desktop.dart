@@ -5,6 +5,8 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mangayomi/models/chapter.dart';
+import 'package:mangayomi/modules/anime/utils/desktop_player_input.dart';
 import 'package:mangayomi/modules/reader_common/key_bindings.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:shiori/shiori.dart';
@@ -12,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/anime/widgets/seek_indicator_text.dart';
 import 'package:mangayomi/modules/anime/providers/anime_player_controller_provider.dart';
+import 'package:mangayomi/modules/anime/utils/player_controls_timing.dart';
 import 'package:mangayomi/modules/anime/utils/player_focus.dart';
 import 'package:mangayomi/modules/anime/utils/player_shortcuts.dart';
 import 'package:mangayomi/modules/anime/widgets/custom_seekbar.dart';
@@ -23,7 +26,6 @@ export 'package:mangayomi/modules/anime/widgets/desktop_position_indicator.dart'
 export 'package:mangayomi/modules/anime/widgets/desktop_volume_button.dart';
 import 'package:mangayomi/modules/anime/widgets/player_overlay_surface.dart';
 import 'package:mangayomi/modules/anime/widgets/subtitle_view.dart';
-import 'package:mangayomi/router/push_router.dart';
 import 'package:mangayomi/modules/more/settings/player/providers/player_state_provider.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -47,6 +49,13 @@ class DesktopControllerWidget extends ConsumerStatefulWidget {
   // Bumped by the player on each d-pad key so the desktop controls can reveal on
   // a TV remote — they otherwise only appear on mouse hover. Null off-TV.
   final ValueNotifier<int>? revealControls;
+
+  /// Opens another episode the way the page's own buttons do, so the old
+  /// player is paused and its surface retired before the route is replaced.
+  final void Function(Chapter episode) openEpisode;
+
+  /// The loudest the keys and the wheel go: 100 plus the volume boost cap.
+  final double maxVolume;
   const DesktopControllerWidget({
     super.key,
     required this.videoController,
@@ -62,6 +71,8 @@ class DesktopControllerWidget extends ConsumerStatefulWidget {
     required this.desktopFullScreenPlayer,
     required this.chapterMarks,
     this.revealControls,
+    required this.openEpisode,
+    this.maxVolume = 100.0,
   });
 
   @override
@@ -82,7 +93,11 @@ class _DesktopControllerWidgetState
   double previousPlaybackSpeed = -1;
 
   late bool buffering = widget.videoController.player.state.buffering;
-  final controlsHoverDuration = const Duration(seconds: 3);
+  // Read once: the setting applies from the next episode.
+  late final controlsHoverDuration = controlsHideDelay(
+    seconds: ref.read(playerControlsHideDelayStateProvider),
+    tv: false,
+  );
   double buttonBarHeight = 100;
   final bottomButtonBarMargin = const EdgeInsets.only(
     left: ShioriSpace.s16,
@@ -93,18 +108,24 @@ class _DesktopControllerWidgetState
   );
 
   final List<StreamSubscription> subscriptions = [];
-  DateTime last = DateTime.now();
-  Timer? _tapTimer;
+  late final _clicks = VideoClickHandler(
+    onClick: () => widget.videoController.player.playOrPause(),
+    onDoubleClick: () => _changeFullScreen(ref, widget.desktopFullScreenPlayer),
+  );
 
   final ValueNotifier<double> _volumeValue = ValueNotifier(0.0);
   final ValueNotifier<bool> _volumeIndicator = ValueNotifier(false);
   Timer? _volumeTimer;
-  double _lastNonZeroVolume = 100.0;
 
   // While the cursor sits on the seekbar (reading a scrub preview, say), the
   // bar must never auto-hide out from under it — only once it's no longer
   // over the track does the normal hover countdown resume.
   bool _hoveringSeekbar = false;
+
+  // Nor while the timeline is dragged, wherever the pointer has gone (out
+  // of the window, say): hidden, the seekbar is unmounted mid-drag, the seek
+  // is lost and its label stays up. The drag's end starts the countdown.
+  bool _seeking = false;
 
   void _onSeekbarHoverChanged(bool hovering) {
     if (_hoveringSeekbar == hovering) return;
@@ -112,7 +133,7 @@ class _DesktopControllerWidgetState
     _timer?.cancel();
     if (!hovering) {
       _timer = Timer(controlsHoverDuration, () {
-        if (mounted) {
+        if (mounted && !_seeking) {
           setState(() {
             visible = false;
             cursorVisible = false;
@@ -124,22 +145,21 @@ class _DesktopControllerWidgetState
 
   void _changeVolume(double delta) {
     final current = widget.videoController.player.state.volume;
-    final newVolume = (current + delta).clamp(0.0, 100.0);
+    final newVolume = nextPlayerVolume(
+      current,
+      delta,
+      maxVolume: widget.maxVolume,
+    );
     widget.videoController.player.setVolume(newVolume);
     _showVolumeIndicator(newVolume);
   }
 
   void _toggleMute() {
-    final current = widget.videoController.player.state.volume;
-    if (current > 0.0) {
-      _lastNonZeroVolume = current;
-      widget.videoController.player.setVolume(0.0);
-      _showVolumeIndicator(0.0);
-    } else {
-      final restore = _lastNonZeroVolume > 0 ? _lastNonZeroVolume : 100.0;
-      widget.videoController.player.setVolume(restore);
-      _showVolumeIndicator(restore);
-    }
+    final player = widget.videoController.player;
+    // The level before the mute is the speaker button's too.
+    final volume = muteToggleVolume(player, player.state.volume);
+    player.setVolume(volume);
+    _showVolumeIndicator(volume);
   }
 
   // Presses close together add up in one label ("+15 s"), as on YouTube.
@@ -230,7 +250,7 @@ class _DesktopControllerWidgetState
       ]);
 
       _timer = Timer(controlsHoverDuration, () {
-        if (mounted) {
+        if (mounted && !_seeking) {
           setState(() {
             visible = false;
           });
@@ -247,7 +267,7 @@ class _DesktopControllerWidgetState
     }
     subscriptions.clear();
     _timer?.cancel();
-    _tapTimer?.cancel();
+    _clicks.dispose();
     _playerFocusNode.dispose();
     _volumeTimer?.cancel();
     _volumeValue.dispose();
@@ -263,7 +283,15 @@ class _DesktopControllerWidgetState
     // persistent player node first; otherwise Flutter can fall back to the
     // root focus scope and CallbackShortcuts stops receiving hotkeys.
     restorePlayerFocusBeforeUnmount(_playerFocusNode);
-    setState(() => mount = false);
+    // A drag the seekbar takes with it never ends: its label and its target
+    // must not outlive it.
+    final abandonedSeek = showSwipeDuration;
+    setState(() {
+      mount = false;
+      _seeking = false;
+      showSwipeDuration = false;
+    });
+    if (abandonedSeek) widget.tempDuration(null);
   }
 
   void onHover() {
@@ -280,7 +308,7 @@ class _DesktopControllerWidgetState
     // it — general movement over the rest of the bar (which this also fires
     // for, hover regions don't exclude each other) must not re-arm it out
     // from under that.
-    if (_hoveringSeekbar) return;
+    if (_hoveringSeekbar || _seeking) return;
     _timer = Timer(controlsHoverDuration, () {
       if (mounted) {
         setState(() {
@@ -301,7 +329,7 @@ class _DesktopControllerWidgetState
     }
 
     _timer?.cancel();
-    if (_hoveringSeekbar) return;
+    if (_hoveringSeekbar || _seeking) return;
     _timer = Timer(controlsHoverDuration, () {
       if (mounted) {
         setState(() {
@@ -313,6 +341,8 @@ class _DesktopControllerWidgetState
   }
 
   void onExit() {
+    // A drag of the timeline that leaves the window keeps the controls.
+    if (_seeking) return;
     if (visible || !cursorVisible) {
       setState(() {
         visible = false;
@@ -328,19 +358,13 @@ class _DesktopControllerWidgetState
     final player = widget.videoController.player;
     void nextEpisode() {
       if (widget.streamController.hasNextEpisode) {
-        pushReplacementMangaReaderView(
-          context: context,
-          chapter: widget.streamController.getNextEpisode(),
-        );
+        widget.openEpisode(widget.streamController.getNextEpisode());
       }
     }
 
     void previousEpisode() {
       if (widget.streamController.hasPreviousEpisode) {
-        pushReplacementMangaReaderView(
-          context: context,
-          chapter: widget.streamController.getPrevEpisode(),
-        );
+        widget.openEpisode(widget.streamController.getPrevEpisode());
       }
     }
 
@@ -445,21 +469,19 @@ class _DesktopControllerWidgetState
             focusNode: _playerFocusNode,
             child: Listener(
               onPointerSignal: (e) {
-                if (e is PointerScrollEvent) {
-                  if (e.delta.dy > 0) {
-                    _changeVolume(-5.0);
-                  } else if (e.delta.dy < 0) {
-                    _changeVolume(5.0);
-                  }
-                }
+                // A wheel's amount is its scrollDelta; its delta is zero.
+                if (e is! PointerScrollEvent) return;
+                final step = volumeStepForScroll(e.scrollDelta);
+                if (step == null) return;
+                // Through the resolver, so that a list scrolled inside the
+                // controls keeps the wheel to itself.
+                GestureBinding.instance.pointerSignalResolver.register(
+                  e,
+                  (_) => _changeVolume(step),
+                );
               },
               child: GestureDetector(
-                onTap: () {
-                  _tapTimer?.cancel();
-                  _tapTimer = Timer(const Duration(milliseconds: 250), () {
-                    widget.videoController.player.playOrPause();
-                  });
-                },
+                onTapUp: (_) => _clicks.clickUp(),
                 onLongPressStart: (e) {
                   previousPlaybackSpeed =
                       widget.videoController.player.state.rate;
@@ -475,17 +497,6 @@ class _DesktopControllerWidgetState
                     );
                     previousPlaybackSpeed = -1;
                     widget.doubleSpeed(false);
-                  }
-                },
-                onTapUp: (e) async {
-                  final now = DateTime.now();
-                  final difference = now.difference(last);
-                  last = now;
-                  if (difference < const Duration(milliseconds: 350)) {
-                    _tapTimer?.cancel();
-                    _tapTimer = null;
-                    final fullScreen = widget.desktopFullScreenPlayer;
-                    await _changeFullScreen(ref, fullScreen);
                   }
                 },
                 child: MouseRegion(
@@ -590,6 +601,7 @@ class _DesktopControllerWidgetState
                                             CustomSeekBar(
                                               onSeekStart: (value) {
                                                 setState(() {
+                                                  _seeking = true;
                                                   swipeDuration =
                                                       value.inSeconds;
                                                   showSwipeDuration = true;
@@ -605,17 +617,23 @@ class _DesktopControllerWidgetState
                                                 _timer?.cancel();
                                               },
                                               onSeekEnd: (value) {
-                                                _timer = Timer(
-                                                  controlsHoverDuration,
-                                                  () {
-                                                    if (mounted) {
-                                                      setState(() {
-                                                        visible = false;
-                                                      });
-                                                    }
-                                                  },
-                                                );
+                                                _timer?.cancel();
+                                                // Still on the track, the
+                                                // seekbar's hover owns it.
+                                                if (!_hoveringSeekbar) {
+                                                  _timer = Timer(
+                                                    controlsHoverDuration,
+                                                    () {
+                                                      if (mounted) {
+                                                        setState(() {
+                                                          visible = false;
+                                                        });
+                                                      }
+                                                    },
+                                                  );
+                                                }
                                                 setState(() {
+                                                  _seeking = false;
                                                   showSwipeDuration = false;
                                                 });
                                                 widget.tempDuration(null);
@@ -697,6 +715,8 @@ class _DesktopControllerWidgetState
                             child: MediaIndicatorBuilder(
                               value: _volumeValue,
                               isVolumeIndicator: true,
+                              // Muted is a level to show too.
+                              showAtZero: true,
                             ),
                           ),
                         ),

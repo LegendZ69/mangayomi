@@ -145,6 +145,12 @@ class _UpdatesScreenState extends BaseLibraryTabScreenState<UpdatesScreen> {
     ];
   }
 
+  /// As the Refresh button, which a running update replaces with Stop.
+  @override
+  void onRefreshShortcut() {
+    if (!ref.read(libraryUpdateProvider).running) _updateLibrary();
+  }
+
   Future<void> _updateLibrary() async {
     if (visibleTabTypes.isEmpty) return;
     try {

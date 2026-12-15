@@ -11,6 +11,7 @@ import 'package:mangayomi/modules/manga/reader/widgets/transition_view_paged.dar
 import 'package:mangayomi/modules/manga/reader/widgets/transition_view_vertical.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/reader_page_states.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/modules/manga/reader/subsampling_scale_image_view/subsampling_scale_image_view.dart';
 import 'package:mangayomi/modules/more/settings/reader/reader_screen.dart';
@@ -166,7 +167,10 @@ class _DoublePageViewState extends State<DoublePageView>
       _zoomSubscription = _photoViewController.outputStateStream.listen((
         value,
       ) {
-        final isZoomed = value.scale! > 1.01;
+        // reset() puts back the initial value, whose scale is unset: the
+        // spread as it opened, not zoomed.
+        final scale = value.scale;
+        final isZoomed = scale != null && scale > 1.01;
         widget.onZoomChanged?.call(isZoomed);
       });
 
@@ -314,7 +318,7 @@ class _DoublePageViewState extends State<DoublePageView>
           case LoadState.completed:
             return _buildCompletedState(state);
           case LoadState.failed:
-            return _buildFailedState(state, l10n);
+            return _buildFailedState(state, l10n, pageData);
         }
       },
     );
@@ -339,13 +343,18 @@ class _DoublePageViewState extends State<DoublePageView>
     return null; // Affiche l'image via MinSubsamplingImage
   }
 
-  Widget _buildFailedState(SubsamplingImageState state, dynamic l10n) {
+  Widget _buildFailedState(
+    SubsamplingImageState state,
+    dynamic l10n,
+    UChapDataPreload pageData,
+  ) {
     widget.onFailedToLoadImage?.call(true);
 
     return Container(
       color: getBackgroundColor(widget.backgroundColor),
       height: context.height(0.8),
       child: ReaderPageError(
+        failure: ImageLoadFailures.of(pageData.pageUrl?.url.trim()),
         onRetry: () {
           state.reLoadImage();
           widget.onFailedToLoadImage?.call(false);

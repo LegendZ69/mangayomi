@@ -60,7 +60,7 @@ final class LibraryDisplayTypeStateProvider
 }
 
 String _$libraryDisplayTypeStateHash() =>
-    r'521b4fe8fac01994cdcc2228070ebb60a7d68131';
+    r'7188d0385995a3ff78df373404944502f3c47545';
 
 final class LibraryDisplayTypeStateFamily extends $Family
     with
@@ -167,7 +167,7 @@ final class LibraryGridSizeStateProvider
 }
 
 String _$libraryGridSizeStateHash() =>
-    r'348939cae58b2184c3cbec2dd35cfabc6d7ffcf2';
+    r'f3d4a09eb900077fc9526cae545cf32d5742e597';
 
 final class LibraryGridSizeStateFamily extends $Family
     with
@@ -992,7 +992,7 @@ final class MangaFilterSourceStateProvider
 }
 
 String _$mangaFilterSourceStateHash() =>
-    r'045578db4403b26946889e57243603c9f3196d4f';
+    r'0c2005078518ebde5a387cc88d5c4ceeb9c61f23';
 
 final class MangaFilterSourceStateFamily extends $Family
     with
@@ -1243,7 +1243,7 @@ final class LibraryShowCategoryTabsStateProvider
 }
 
 String _$libraryShowCategoryTabsStateHash() =>
-    r'9dd38f0826f7728db4f8aef1a24f9807d0af65aa';
+    r'ea3756c72f49f71181a0e3a5066aa9bb5893e7f3';
 
 final class LibraryShowCategoryTabsStateFamily extends $Family
     with
@@ -1352,7 +1352,7 @@ final class LibraryDownloadedChaptersStateProvider
 }
 
 String _$libraryDownloadedChaptersStateHash() =>
-    r'c58036a1f9c8efedb90766f3fc8a573741586578';
+    r'79fbb069eb65d25fba0776a6cc276ff001d2eb37';
 
 final class LibraryDownloadedChaptersStateFamily extends $Family
     with
@@ -1459,7 +1459,7 @@ final class LibraryLanguageStateProvider
 }
 
 String _$libraryLanguageStateHash() =>
-    r'629f7e7cb623327dfd86303001fce5470c9f6ddf';
+    r'dfede945e55b3ef0fec7abea5e403dc0146e5475';
 
 final class LibraryLanguageStateFamily extends $Family
     with
@@ -1567,7 +1567,7 @@ final class LibraryLocalSourceStateProvider
 }
 
 String _$libraryLocalSourceStateHash() =>
-    r'971613def73be4d0109a8e5d3f856a07b0dc5c2d';
+    r'86d9c100e369b4078ac1d269addc24042610da48';
 
 final class LibraryLocalSourceStateFamily extends $Family
     with
@@ -1676,7 +1676,7 @@ final class LibraryShowNumbersOfItemsStateProvider
 }
 
 String _$libraryShowNumbersOfItemsStateHash() =>
-    r'9cbe0d59f776e530ef64b40a6e8bd288b67843d2';
+    r'67c2a04d0c6dff2df0fdf1ec6e5cbcc200f53fd4';
 
 final class LibraryShowNumbersOfItemsStateFamily extends $Family
     with
@@ -1787,7 +1787,7 @@ final class LibraryShowContinueReadingButtonStateProvider
 }
 
 String _$libraryShowContinueReadingButtonStateHash() =>
-    r'55bbf3262837651eafc7a34cbaa4f1c24e587c82';
+    r'd95b214684e131a6678eb70de79ca8b1943faf72';
 
 final class LibraryShowContinueReadingButtonStateFamily extends $Family
     with
@@ -1894,7 +1894,7 @@ final class SortLibraryMangaStateProvider
 }
 
 String _$sortLibraryMangaStateHash() =>
-    r'abf901ae0407fc8fd5ef02ae05587a443e46be8a';
+    r'46fe44c5374f12a05acc9c227435334e276f61d8';
 
 final class SortLibraryMangaStateFamily extends $Family
     with
@@ -2056,7 +2056,7 @@ final class MangasSetIsReadStateProvider
 }
 
 String _$mangasSetIsReadStateHash() =>
-    r'06defa0ca5ca63076c1e92d143bcbab0848558c0';
+    r'1e992ebce7411e6886dee7606a5c8800f9b90305';
 
 final class MangasSetIsReadStateFamily extends $Family
     with

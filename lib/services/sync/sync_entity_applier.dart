@@ -133,11 +133,17 @@ class SyncEntityApplier {
     var existing = mangaRepository.getByClientId(clientId);
     // Not known by clientId yet: this device may have added the same title
     // on its own before ever syncing. Fall back to a natural-key match so it
-    // adopts that row instead of creating a duplicate.
-    existing ??= mangaRepository.findByLinkAndItemType(
-      (wire['link'] as String?) ?? '',
-      itemTypeFromWire(wire['itemType'] as String),
-    );
+    // adopts that row instead of creating a duplicate. The same key as the
+    // engine's: the same link from another source is another title, and
+    // without a link there is no key.
+    final link = wire['link'] as String?;
+    if (link != null && link.isNotEmpty) {
+      existing ??= mangaRepository.findBySourceLinkAndItemType(
+        wire['source'] as String?,
+        link,
+        itemTypeFromWire(wire['itemType'] as String),
+      );
+    }
     if (existing != null && (existing.updatedAt ?? 0) >= incoming) return;
 
     final categoryClientIds = (wire['categoryClientIds'] as List?)?.cast<int>();
@@ -224,6 +230,22 @@ class SyncEntityApplier {
       ..updatedAt = incoming;
     chapterRepository.putSync(chapter);
     chapter.manga.saveSync();
+    _linkUpdateTo(chapter);
+  }
+
+  // Chapters page apart from updates (a first sync sends every chapter but
+  // few updates), so an update can arrive before the chapter it names and be
+  // stored without its link: it gets it when the chapter comes.
+  void _linkUpdateTo(Chapter chapter) {
+    final update = updateRepository.findByMangaIdAndChapterName(
+      chapter.mangaId,
+      chapter.name,
+    );
+    if (update == null) return;
+    if (!update.chapter.isLoaded) update.chapter.loadSync();
+    if (update.chapter.value != null) return;
+    update.chapter.value = chapter;
+    update.chapter.saveSync();
   }
 
   void _applyTrack(Map<String, dynamic> wire) {
@@ -276,6 +298,9 @@ class SyncEntityApplier {
 
     var existing = historyRepository.getByClientId(clientId);
     existing ??= historyRepository.findByChapterId(chapterLocal.id);
+    // A series has one history row, which reading moves on in place: the
+    // other device's, at another chapter, is the same row, newest wins.
+    existing ??= historyRepository.findFirstByMangaId(mangaLocal.id);
     if (existing != null && (existing.updatedAt ?? 0) >= incoming) return;
 
     final history =
@@ -327,9 +352,11 @@ class SyncEntityApplier {
       ..chapterName = wire['chapterName'] as String?
       ..date = (wire['date'] as int?)?.toString() ?? ''
       ..updatedAt = incoming;
-    final chapterLocal = chapterRepository.findByUrlAndMangaId(
-      '',
-      mangaLocal.id!,
+    // The wire names the chapter, as the update's natural key does: the
+    // Updates tab lists an update only through this link.
+    final chapterLocal = chapterRepository.findByMangaIdAndName(
+      mangaLocal.id,
+      update.chapterName,
     );
     if (chapterLocal == null) {
       updateRepository.putSync(update);
@@ -361,7 +388,7 @@ class SyncEntityApplier {
   void _applyTombstones(Map<String, dynamic> tombstones) {
     for (final clientId in (tombstones['categories'] as List? ?? [])) {
       final row = categoryRepository.getByClientId(clientId as int);
-      if (row != null) categoryRepository.deleteSync(row.id!);
+      if (row != null) categoryRepository.removeSync(row.id!);
     }
     for (final clientId in (tombstones['manga'] as List? ?? [])) {
       final row = mangaRepository.getByClientId(clientId as int);
@@ -405,5 +432,34 @@ Settings _preserveDeviceLocalSettings(Settings incoming, Settings current) {
     ..updatesLastSeenAt = current.updatesLastSeenAt
     ..libraryLastCategoryIdMangas = current.libraryLastCategoryIdMangas
     ..libraryLastCategoryIdAnime = current.libraryLastCategoryIdAnime
-    ..libraryLastCategoryIdNovel = current.libraryLastCategoryIdNovel;
+    ..libraryLastCategoryIdNovel = current.libraryLastCategoryIdNovel
+    ..playerVolume = current.playerVolume
+    ..playerBrightness = current.playerBrightness
+    ..downloadLocation = current.downloadLocation
+    ..autoBackupLocation = current.autoBackupLocation
+    ..externalBrowser = current.externalBrowser
+    ..appLockEnabled = current.appLockEnabled
+    ..appLockDelayMinutes = current.appLockDelayMinutes
+    ..backupEncryptionEnabled = current.backupEncryptionEnabled
+    ..userAgent = current.userAgent
+    ..chapterPageIndexList = current.chapterPageIndexList
+    ..sortChapterList = current.sortChapterList
+    ..chapterFilterDownloadedList = current.chapterFilterDownloadedList
+    ..chapterFilterUnreadList = current.chapterFilterUnreadList
+    ..chapterFilterBookmarkedList = current.chapterFilterBookmarkedList
+    ..filterScanlatorList = current.filterScanlatorList
+    ..personalReaderModeList = current.personalReaderModeList
+    ..personalPageModeList = current.personalPageModeList
+    ..autoScrollPages = current.autoScrollPages
+    ..chapterNumberDisplayMangaIds = current.chapterNumberDisplayMangaIds
+    ..updateErrorsList = current.updateErrorsList
+    ..downloadQueueOrder = current.downloadQueueOrder
+    ..downloadNewChaptersCategories = current.downloadNewChaptersCategories
+    ..downloadNewChaptersExcludedCategories =
+        current.downloadNewChaptersExcludedCategories
+    ..btServerAddress = current.btServerAddress
+    ..btServerPort = current.btServerPort
+    ..installedCommitSha = current.installedCommitSha
+    ..installedCommitVersion = current.installedCommitVersion
+    ..dismissedCommitSha = current.dismissedCommitSha;
 }

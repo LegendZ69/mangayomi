@@ -3,6 +3,7 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/library/providers/local_archive.dart';
 import 'package:mangayomi/services/torrent_server.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'add_torrent.g.dart';
@@ -43,7 +44,9 @@ Future addTorrentFromUrlOrFromFile(
           imageUrl: '',
           lang: '',
           link: '',
-          name: url != null ? torrentName : _getName(files!.first.path!),
+          name: url != null
+              ? torrentName
+              : importedFileTitle(files!.first.path!),
           dateAdded: dateNow,
           lastUpdate: dateNow,
           status: Status.unknown,
@@ -54,8 +57,9 @@ Future addTorrentFromUrlOrFromFile(
           sourceId: null,
         );
 
+    // The cover is left alone: a new entry has none, and adding episodes to
+    // an existing one used to throw away the cover the reader had set.
     if (url != null) {
-      manga.customCoverImage = null;
       await mangaRepository.writeTransaction(() {
         mangaRepository.putSync(manga);
         final chapters = Chapter(
@@ -69,11 +73,7 @@ Future addTorrentFromUrlOrFromFile(
       });
     } else {
       for (var file in files!.reversed) {
-        String name = _getName(file.path!);
-
-        if (init) {
-          manga.customCoverImage = null;
-        }
+        String name = importedFileTitle(file.path!);
 
         await mangaRepository.writeTransaction(() {
           mangaRepository.putSync(manga);
@@ -90,16 +90,4 @@ Future addTorrentFromUrlOrFromFile(
     }
   }
   return "";
-}
-
-String _getName(String path) {
-  return path
-      .split('/')
-      .last
-      .split("\\")
-      .last
-      .replaceAll(
-        RegExp(r'\.(mp4|mov|avi|flv|wmv|mpeg|mkv|cbz|zip|cbt|tar|torrent)'),
-        '',
-      );
 }

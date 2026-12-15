@@ -15,24 +15,42 @@ void registerJsCommon(JavascriptRuntime runtime) {
   });
 
   runtime.evaluate('''
-console.log = function (message) {
-    if (typeof message === "object") {
-         message = JSON.stringify(message);
-      }
-    sendMessage("log", JSON.stringify([message.toString()]));
-};
-console.warn = function (message) {
-    if (typeof message === "object") {
-         message = JSON.stringify(message);
-      }
-    sendMessage("log", JSON.stringify([message.toString()]));
-};
-console.error = function (message) {
-    if (typeof message === "object") {
-         message = JSON.stringify(message);
-      }
-    sendMessage("log", JSON.stringify([message.toString()]));
-};
+// One formatter for every level. The old one-argument versions threw on
+// console.log(undefined) or a cyclic object, aborting the call that only
+// meant to log; flutter_qjs defines no info, debug or trace at all.
+(function () {
+    const format = (...values) => values.map((value) => {
+        // QuickJS's stack holds only the frames, not the message.
+        if (value instanceof Error) {
+            return value.stack ? String(value) + "\\n" + value.stack : String(value);
+        }
+        if (value !== null && typeof value === "object") {
+            try {
+                return JSON.stringify(value);
+            } catch (_) {
+                return String(value);
+            }
+        }
+        return String(value);
+    }).join(" ");
+    const log = (...values) => {
+        sendMessage("log", JSON.stringify([format(...values)]));
+    };
+    for (const level of ["log", "info", "debug", "warn", "error", "trace"]) {
+        console[level] = log;
+    }
+
+    // flutter_qjs arms its timer with the delay as an int and silently drops
+    // anything else, so setTimeout(r, 500 + Math.random() * 500) never fired
+    // and the extension call awaiting it hung.
+    const nativeSetTimeout = setTimeout;
+    globalThis.setTimeout = function (callback, delay, ...args) {
+        return nativeSetTimeout(
+            () => callback(...args),
+            Math.max(0, Math.round(Number(delay) || 0))
+        );
+    };
+})();
 String.prototype.substringAfter = function(pattern) {
     const startIndex = this.indexOf(pattern);
     if (startIndex === -1) return this.substring(0);

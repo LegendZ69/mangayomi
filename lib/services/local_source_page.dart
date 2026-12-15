@@ -13,9 +13,12 @@ Future<MPages> localSourcePage(
   Future<List<Manga>> Function(int offset, int limit) fetch,
   int page,
 ) async {
+  const pageSize = 50;
   final result = (await fetch(
-    max(0, page - 1) * 50,
-    50,
+    max(0, page - 1) * pageSize,
+    pageSize,
   )).map((e) => MManga(name: e.name)).toList();
-  return MPages(list: result, hasNextPage: true);
+  // A short page is the last one; saying otherwise asked for the same empty
+  // page again on every scroll to the end.
+  return MPages(list: result, hasNextPage: result.length == pageSize);
 }

@@ -26,9 +26,15 @@ class AdminClient {
   }
 
   Future<Object?> _call(String method, String path) async {
+    // Parsed rather than put in as the path, which would encode a query's
+    // `?` and send `/pairing?minutes=5` to a route that does not exist.
+    final relative = Uri.parse(path);
     final request = await _http.openUrl(
       method,
-      access.base.replace(path: '/api$path'),
+      access.base.replace(
+        path: '/api${relative.path}',
+        query: relative.hasQuery ? relative.query : null,
+      ),
     );
     request.headers.set('authorization', 'Bearer ${access.token}');
     final response = await request.close();

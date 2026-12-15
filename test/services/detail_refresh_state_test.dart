@@ -31,6 +31,7 @@ import 'package:mangayomi/modules/anime/providers/anime_player_controller_provid
 import 'package:mangayomi/modules/reader_common/mixins/chapter_controller_mixin.dart';
 import 'package:mangayomi/services/chapter_cache.dart';
 import 'package:mangayomi/services/get_chapter_pages.dart';
+import 'package:mangayomi/services/library_updater.dart';
 import 'package:mangayomi/services/downloaded_chapter.dart';
 import 'package:mangayomi/utils/reg_exp_matcher.dart';
 import 'package:path/path.dart' as p;
@@ -634,6 +635,217 @@ void main() {
     );
   }
 
+  test(
+    'every part of a story is stored, not only the first one listed',
+    () async {
+      // Piccoma's 実録怪談集 鳥肌口碑 as its Mihon extension lists it: eight
+      // stories in 23 parts, and a preview. Keyed on the story number alone, a
+      // refresh kept the first listed part of each story and dropped the rest.
+      const fromSource = [
+        '🔒 第8譚 仏壇(2)',
+        '🔒 第8譚 仏壇(1)',
+        '🔒 第7譚 指輪(4)',
+        '🔒 第7譚 指輪(3)',
+        '🔒 第7譚 指輪(2)',
+        '🔒 第7譚 指輪(1)',
+        '🔒 第6譚 絵(3)',
+        '🔒 第6譚 絵(2)',
+        '➡️ 第6譚 絵(1)',
+        '➡️ 第5譚 夜の声(3)',
+        '➡️ 第5譚 夜の声(2)',
+        '➡️ 第5譚 夜の声(1)',
+        '➡️ 第4譚 夜釣り(2)',
+        '➡️ 第4譚 夜釣り(1)',
+        '➡️ 第3譚 夜道(2)',
+        '➡️ 第3譚 夜道(1)',
+        '➡️ 第2譚 嫌われて(4)',
+        '➡️ 第2譚 嫌われて(3)',
+        '➡️ 第2譚 嫌われて(2)',
+        '➡️ 第2譚 嫌われて(1)',
+        '第1譚 自動描画(3)',
+        '第1譚 自動描画(2)',
+        '第1譚 自動描画(1)',
+        '🔒 (Preview) (1)',
+      ];
+      String url(String name) => '/episode/${fromSource.indexOf(name)}';
+      // A library that went through the old refresh: one part per story.
+      const survivors = [
+        '🔒 第8譚 仏壇(2)',
+        '🔒 第7譚 指輪(4)',
+        '🔒 第6譚 絵(3)',
+        '➡️ 第5譚 夜の声(3)',
+        '➡️ 第4譚 夜釣り(2)',
+        '➡️ 第3譚 夜道(2)',
+        '➡️ 第2譚 嫌われて(4)',
+        '第1譚 自動描画(3)',
+      ];
+      db.writeTxnSync(() {
+        db.chapters.deleteSync(10);
+        final manga = db.mangas.getSync(1)!;
+        for (final name in survivors) {
+          final chapter = Chapter(mangaId: 1, name: name, url: url(name))
+            ..manga.value = manga;
+          db.chapters.putSync(chapter);
+          chapter.manga.saveSync();
+        }
+      });
+      final container = ProviderContainer(
+        overrides: [
+          getDetailProvider.overrideWith(
+            (ref, args) async => MManga(
+              name: 'Fixture',
+              link: '/work',
+              chapters: [
+                for (final name in fromSource)
+                  MChapter(name: name, url: url(name)),
+              ],
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(
+        updateMangaDetailProvider(
+          mangaId: 1,
+          isInit: false,
+          showToast: false,
+        ).future,
+      );
+      final stored = db.chapters.where().findAllSync();
+      expect(stored, hasLength(24));
+      expect({for (final c in stored) c.name}, fromSource.toSet());
+      expect(
+        {for (final c in stored) c.url},
+        {for (final n in fromSource) url(n)},
+      );
+    },
+  );
+
+  test('Kurage Bunch 前編/後編 and circled-number parts are all stored and survive re-refresh', () async {
+    const fromSource = [
+      '#008 買取サービス 後編',
+      '#008 買取サービス 前編',
+      '#007 階下の物音 後編',
+      '#007 階下の物音 前編',
+      '#006 とっても素敵な私の身体 後編',
+      '#006 とっても素敵な私の身体 前編',
+      '💴 第4話  【縁】一等地マンション持分売買の事例④',
+      '💴 第4話  【縁】一等地マンション持分売買の事例③',
+      '💴 第4話  【縁】一等地マンション持分売買の事例②',
+      '💴 第4話  【縁】一等地マンション持分売買の事例①',
+      '【第2話②】涙の夢',
+      '【第2話①】怖い部屋',
+      'Chapter 1.10',
+      'Chapter 1.3',
+      'Chapter 1.2',
+      'Chapter 1.1',
+    ];
+    String url(String name) => '/ep/${fromSource.indexOf(name)}';
+    // Simulate library state from before the fix: only the latest part of
+    // each chapter survived, with #007 後編 already marked read.
+    const survivors = [
+      '#008 買取サービス 前編',
+      '#007 階下の物音 後編',
+      '#006 とっても素敵な私の身体 後編',
+      '💴 第4話  【縁】一等地マンション持分売買の事例④',
+      '【第2話②】涙の夢',
+      'Chapter 1.10',
+    ];
+    db.writeTxnSync(() {
+      db.chapters.deleteSync(10);
+      final manga = db.mangas.getSync(1)!;
+      for (final name in survivors) {
+        final chapter = Chapter(
+          mangaId: 1,
+          name: name,
+          url: url(name),
+          isRead: name == '#007 階下の物音 後編',
+        )..manga.value = manga;
+        db.chapters.putSync(chapter);
+        chapter.manga.saveSync();
+      }
+    });
+    final container = ProviderContainer(
+      overrides: [
+        getDetailProvider.overrideWith(
+          (ref, args) async => MManga(
+            name: '※必ず背後にご注意ください',
+            link: '/work',
+            chapters: [
+              for (final name in fromSource)
+                MChapter(name: name, url: url(name)),
+            ],
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final refresh = updateMangaDetailProvider(
+      mangaId: 1,
+      isInit: false,
+      showToast: false,
+    );
+    await container.read(refresh.future);
+    // Re-refresh to verify consolidation does not collapse any stored parts.
+    await container.refresh(refresh.future);
+
+    final stored = db.chapters.where().findAllSync();
+    expect(stored, hasLength(fromSource.length));
+    expect({for (final c in stored) c.name}, fromSource.toSet());
+    expect(stored.firstWhere((c) => c.name == '#007 階下の物音 前編').isRead, false);
+    expect(stored.firstWhere((c) => c.name == '#007 階下の物音 後編').isRead, true);
+  });
+
+  test('distinct source URLs with unnumbered colliding subtitles are never dropped or consolidated', () async {
+    // Even when a site splits a chapter with arbitrary subtitles that share
+    // the same chapterIdentityKey, distinct live URLs must all stay intact.
+    const fromSource = [
+      ('#007 花子の視点', '/ep/7-hanako'),
+      ('#007 太郎の視点', '/ep/7-taro'),
+    ];
+    db.writeTxnSync(() {
+      db.chapters.deleteSync(10);
+      final manga = db.mangas.getSync(1)!;
+      final existing = Chapter(
+        mangaId: 1,
+        name: '#007 花子の視点',
+        url: '/ep/7-hanako',
+        isRead: true,
+      )..manga.value = manga;
+      db.chapters.putSync(existing);
+      existing.manga.saveSync();
+    });
+    final container = ProviderContainer(
+      overrides: [
+        getDetailProvider.overrideWith(
+          (ref, args) async => MManga(
+            name: 'Fixture',
+            link: '/work',
+            chapters: [
+              for (final (name, url) in fromSource)
+                MChapter(name: name, url: url),
+            ],
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final refresh = updateMangaDetailProvider(
+      mangaId: 1,
+      isInit: false,
+      showToast: false,
+    );
+    await container.read(refresh.future);
+    await container.refresh(refresh.future);
+
+    final stored = db.chapters.where().findAllSync();
+    expect(stored, hasLength(2));
+    expect({for (final c in stored) c.url}, {'/ep/7-hanako', '/ep/7-taro'});
+    // Reading one part from the same scanlator must not mark the sibling read.
+    expect(stored.firstWhere((c) => c.url == '/ep/7-taro').isRead, false);
+    expect(stored.firstWhere((c) => c.url == '/ep/7-hanako').isRead, true);
+  });
+
   test('distinct stored editions remain separately addressable with untouched files', () async {
     final a = await _archive(directory, 'Local A');
     final b = await _archive(directory, 'Local B');
@@ -1119,5 +1331,86 @@ void main() {
     expect(db.mangas.getSync(1)!.name, 'Updated fixture');
     expect(db.chapters.countSync(), 2);
     expect(db.updates.countSync(), 1);
+  });
+
+  test('a refresh that changes nothing leaves updatedAt for sync alone', () async {
+    // Sync keeps the copy with the newest updatedAt. Restamping unchanged
+    // rows made a refresh on a device that had not pulled yet upload its stale
+    // read state as the newest and revert progress made elsewhere.
+    final container = ProviderContainer(
+      overrides: [
+        // An absolute cover: the fixture source has no base URL to resolve a
+        // missing one against.
+        getDetailProvider.overrideWith(
+          (ref, args) async => _catalog()..imageUrl = 'https://cover/1.png',
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final provider = updateMangaDetailProvider(
+      mangaId: 1,
+      isInit: false,
+      showToast: false,
+    );
+    await container.read(provider.future);
+    final manga = db.mangas.getSync(1)!.updatedAt;
+    final chapter = db.chapters.getSync(10)!.updatedAt;
+    expect(manga, isNotNull);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await container.refresh(provider.future);
+    expect(db.mangas.getSync(1)!.updatedAt, manga);
+    expect(db.chapters.getSync(10)!.updatedAt, chapter);
+  });
+
+  test(
+    'a library update lists a series whose source is gone as failed',
+    () async {
+      // Uninstalled, or reinstalled under another name: a normal return counted
+      // as success, so the series quietly stopped getting chapters and never
+      // reached Update errors to be migrated.
+      db.writeTxnSync(
+        () => db.sources.putSync(db.sources.getSync(1)!..isAdded = false),
+      );
+      // As the app's: no retries, so a failure reaches the update loop.
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          getDetailProvider.overrideWith(
+            (ref, args) => throw StateError('no source to ask'),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final result = await container
+          .read(libraryUpdateProvider.notifier)
+          .runUpdate(mangaList: [db.mangas.getSync(1)!], itemtype: 'Manga');
+
+      expect(result.failures.map((e) => e.mangaId), [1]);
+      expect(
+        result.failures.single.error,
+        const SourceNotInstalledException().toString(),
+      );
+      expect(db.chapters.countSync(), 1);
+    },
+  );
+
+  test('opening a series whose source is gone is not an error', () async {
+    // The detail page says so itself; a series with no chapters yet takes
+    // this path on every open.
+    db.writeTxnSync(() {
+      db.sources.putSync(db.sources.getSync(1)!..isAdded = false);
+      db.chapters.deleteSync(10);
+    });
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    await container.read(
+      updateMangaDetailProvider(
+        mangaId: 1,
+        isInit: true,
+        showToast: false,
+      ).future,
+    );
   });
 }

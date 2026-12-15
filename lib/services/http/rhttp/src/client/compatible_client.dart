@@ -88,7 +88,9 @@ class RhttpCompatibleClient with BaseClient {
         }),
         response.statusCode,
         contentLength: switch (responseHeaderMap['content-length']) {
-          String s => int.parse(s),
+          // A repeated Content-Length arrives joined (see headerMap); the
+          // transport only lets equal values through.
+          String s => int.parse(s.split(',').first),
           null => null,
         },
         request: request,

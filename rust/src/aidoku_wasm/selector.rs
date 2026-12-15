@@ -7,6 +7,7 @@
 //! in this project, just hand-rolled instead of grammar-generated).
 
 use ego_tree::NodeId;
+use once_cell::sync::Lazy;
 use regex::Regex;
 use scraper::{ElementRef, Html, Node};
 
@@ -54,8 +55,10 @@ pub(crate) enum Pseudo {
     IContains(String),
     ContainsOwn(String),
     IContainsOwn(String),
-    Matches(String),
-    MatchesOwn(String),
+    // Compiled once per query, not per tested element; `None` when the
+    // pattern is invalid, which matches nothing.
+    Matches(Option<Regex>),
+    MatchesOwn(Option<Regex>),
     Has(String),
     Not(String),
     Is(String),
@@ -347,8 +350,8 @@ fn build_pseudo(name: &str, args: Option<String>) -> Option<Pseudo> {
         "icontains" => Pseudo::IContains(a()),
         "containsOwn" | "contains-own" => Pseudo::ContainsOwn(a()),
         "icontainsOwn" | "icontains-own" => Pseudo::IContainsOwn(a()),
-        "matches" => Pseudo::Matches(a()),
-        "matchesOwn" | "matches-own" => Pseudo::MatchesOwn(a()),
+        "matches" => Pseudo::Matches(Regex::new(&a()).ok()),
+        "matchesOwn" | "matches-own" => Pseudo::MatchesOwn(Regex::new(&a()).ok()),
         "has" => Pseudo::Has(args.unwrap_or_default()),
         "not" => Pseudo::Not(args.unwrap_or_default()),
         "is" => Pseudo::Is(args.unwrap_or_default()),
@@ -359,6 +362,9 @@ fn build_pseudo(name: &str, args: Option<String>) -> Option<Pseudo> {
         _ => return None,
     })
 }
+
+/// Compiled once: `parse_nth` runs for every element an `nth-*` tests.
+static NTH_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([+-]?\d*)?n([+-]?\d+)?$").unwrap());
 
 /// Parses a `nth-*` argument (`odd`, `even`, `2n+1`, `-n+3`, `5`, ...) into
 /// `(a, b)` such that a 1-based `index` matches when `(index - b) % a == 0`
@@ -372,20 +378,18 @@ fn parse_nth(expr: &str) -> (i64, i64) {
     if cleaned == "even" {
         return (2, 0);
     }
-    if let Ok(re) = Regex::new(r"^([+-]?\d*)?n([+-]?\d+)?$") {
-        if let Some(caps) = re.captures(&cleaned) {
-            let a_str = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let a: i64 = match a_str {
-                "" | "+" => 1,
-                "-" => -1,
-                s => s.parse().unwrap_or(1),
-            };
-            let b: i64 = caps
-                .get(2)
-                .map(|m| m.as_str().parse().unwrap_or(0))
-                .unwrap_or(0);
-            return (a, b);
-        }
+    if let Some(caps) = NTH_RE.captures(&cleaned) {
+        let a_str = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let a: i64 = match a_str {
+            "" | "+" => 1,
+            "-" => -1,
+            s => s.parse().unwrap_or(1),
+        };
+        let b: i64 = caps
+            .get(2)
+            .map(|m| m.as_str().parse().unwrap_or(0))
+            .unwrap_or(0);
+        return (a, b);
     }
     (0, cleaned.parse().unwrap_or(0))
 }
@@ -572,13 +576,12 @@ fn matches_pseudo(doc: &Html, id: NodeId, p: &Pseudo) -> bool {
         Pseudo::ContainsOwn(t) | Pseudo::IContainsOwn(t) => {
             own_text(doc, id).to_lowercase().contains(&t.to_lowercase())
         }
-        Pseudo::Matches(re) => Regex::new(re)
-            .map(|r| r.is_match(&text_content(doc, id)))
-            .unwrap_or(false),
-        Pseudo::MatchesOwn(re) => Regex::new(re)
-            .map(|r| r.is_match(&own_text(doc, id)))
-            .unwrap_or(false),
-        Pseudo::Has(sel) => !select(doc, id, sel).is_empty(),
+        Pseudo::Matches(re) => re
+            .as_ref()
+            .is_some_and(|r| r.is_match(&text_content(doc, id))),
+        Pseudo::MatchesOwn(re) => re.as_ref().is_some_and(|r| r.is_match(&own_text(doc, id))),
+        // `select` may return `id` itself; `:has()` only looks below it.
+        Pseudo::Has(sel) => select(doc, id, sel).iter().any(|x| *x != id),
         Pseudo::Not(sel) => !matches_any_group(doc, id, sel),
         Pseudo::Is(sel) => matches_any_group(doc, id, sel),
         Pseudo::Eq(n) => sibling_index(doc, id) == *n,
@@ -657,15 +660,39 @@ fn all_following_siblings(doc: &Html, id: NodeId) -> Vec<NodeId> {
     out
 }
 
+/// The next *element* sibling: `+` skips the whitespace text and comments
+/// html5ever keeps between tags, as CSS, jsoup and SwiftSoup do.
 fn next_sibling(doc: &Html, id: NodeId) -> Option<NodeId> {
-    doc.tree.get(id)?.next_sibling().map(|s| s.id())
+    let mut cur = doc.tree.get(id)?.next_sibling();
+    while let Some(s) = cur {
+        if ElementRef::wrap(s).is_some() {
+            return Some(s.id());
+        }
+        cur = s.next_sibling();
+    }
+    None
+}
+
+/// The context node followed by its descendants: jsoup's `Element.select`
+/// may match the element it is called on.
+fn self_and_descendants(doc: &Html, root: NodeId) -> Vec<NodeId> {
+    let mut out = vec![root];
+    out.extend(descendants_of(doc, root));
+    out
 }
 
 fn select_chain(doc: &Html, root: NodeId, chain: &Chain) -> Vec<NodeId> {
     if chain.is_empty() {
         return Vec::new();
     }
-    let mut ordered: Vec<NodeId> = descendants_of(doc, root)
+    // A leading combinator (`> li`) is relative to the context node.
+    let first: Vec<NodeId> = match chain[0].0 {
+        Combinator::Descendant => self_and_descendants(doc, root),
+        Combinator::Child => direct_children(doc, root),
+        Combinator::NextSibling => next_sibling(doc, root).into_iter().collect(),
+        Combinator::SubsequentSibling => all_following_siblings(doc, root),
+    };
+    let mut ordered: Vec<NodeId> = first
         .into_iter()
         .filter(|id| elem(doc, *id).is_some() && matches_compound(doc, *id, &chain[0].1))
         .collect();
@@ -699,8 +726,9 @@ pub(crate) fn select(doc: &Html, root: NodeId, query: &str) -> Vec<NodeId> {
             all.insert(id);
         }
     }
-    // Return results in document order for jsoup-like determinism.
-    descendants_of(doc, root)
+    // Return results in document order for jsoup-like determinism. Siblings
+    // of the context node lie outside its subtree and, as in jsoup, drop out.
+    self_and_descendants(doc, root)
         .into_iter()
         .filter(|id| all.contains(id))
         .collect()
@@ -708,4 +736,85 @@ pub(crate) fn select(doc: &Html, root: NodeId, query: &str) -> Vec<NodeId> {
 
 pub(crate) fn select_first(doc: &Html, root: NodeId, query: &str) -> Option<NodeId> {
     select(doc, root, query).into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(doc: &Html, ids: &[NodeId]) -> Vec<String> {
+        ids.iter()
+            .map(|id| {
+                let e = elem(doc, *id).unwrap();
+                format!("{}:{}", e.value().name(), own_text(doc, *id))
+            })
+            .collect()
+    }
+
+    fn first(doc: &Html, query: &str) -> NodeId {
+        select_first(doc, doc.tree.root().id(), query).unwrap()
+    }
+
+    #[test]
+    fn next_sibling_skips_whitespace_and_comments() {
+        let doc =
+            Html::parse_fragment("<div><span>Status</span>\n<!-- c --> <span>Ongoing</span></div>");
+        let found = select(&doc, doc.tree.root().id(), "span + span");
+        assert_eq!(names(&doc, &found), vec!["span:Ongoing"]);
+        let found = select(&doc, doc.tree.root().id(), "span:contains(Status) + span");
+        assert_eq!(names(&doc, &found), vec!["span:Ongoing"]);
+    }
+
+    #[test]
+    fn leading_child_combinator_is_relative_to_the_context() {
+        let doc = Html::parse_fragment("<ul id=a><li>1<ul><li>2</li></ul></li></ul>");
+        let list = first(&doc, "ul#a");
+        let found = select(&doc, list, "> li");
+        assert_eq!(names(&doc, &found), vec!["li:1"]);
+        // Without the leading combinator both levels match.
+        assert_eq!(select(&doc, list, "li").len(), 2);
+    }
+
+    #[test]
+    fn select_may_match_the_context_element() {
+        let doc = Html::parse_fragment("<div><a href=x>link</a></div>");
+        let link = first(&doc, "a");
+        assert_eq!(select(&doc, link, "a[href]"), vec![link]);
+        // An ancestor chain may end at the context element, as in jsoup.
+        let div = first(&doc, "div");
+        assert_eq!(select(&doc, div, "div a"), vec![link]);
+    }
+
+    #[test]
+    fn has_does_not_match_the_element_itself() {
+        let doc = Html::parse_fragment("<div class=o><div class=i>x</div></div>");
+        let found = select(&doc, doc.tree.root().id(), "div:has(div)");
+        assert_eq!(found, vec![first(&doc, "div.o")]);
+        let found = select(&doc, doc.tree.root().id(), "div:has(> div.i)");
+        assert_eq!(found, vec![first(&doc, "div.o")]);
+    }
+
+    #[test]
+    fn nth_and_matches_pseudos() {
+        let doc = Html::parse_fragment(
+            "<ul><li>Ch. 1</li><li>Ch. 2</li><li>Extra</li><li>Ch. 4</li></ul>",
+        );
+        let root = doc.tree.root().id();
+        assert_eq!(
+            names(&doc, &select(&doc, root, "li:nth-child(odd)")),
+            vec!["li:Ch. 1", "li:Extra"]
+        );
+        assert_eq!(
+            names(&doc, &select(&doc, root, "li:nth-child(n+3)")),
+            vec!["li:Extra", "li:Ch. 4"]
+        );
+        assert_eq!(
+            names(&doc, &select(&doc, root, "li:nth-last-child(1)")),
+            vec!["li:Ch. 4"]
+        );
+        assert_eq!(select(&doc, root, r"li:matches(Ch\. \d)").len(), 3);
+        assert_eq!(select(&doc, root, "li:matchesOwn(^Extra$)").len(), 1);
+        // An invalid pattern matches nothing rather than failing the query.
+        assert!(select(&doc, root, "li:matches([)").is_empty());
+    }
 }

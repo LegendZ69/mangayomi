@@ -8,6 +8,7 @@ import 'package:mangayomi/modules/more/settings/sync/providers/sync_providers.da
 import 'package:mangayomi/modules/more/widgets/dialog_actions.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/error_toast.dart';
+import 'package:mangayomi/utils/localized_message.dart';
 
 class RollbackLastChangeTile extends ConsumerWidget {
   const RollbackLastChangeTile({super.key});
@@ -54,6 +55,14 @@ Future<void> offerLibraryRollback(
   WidgetRef ref,
   String safetyBackupPath,
 ) async {
+  // The import toast offers this for 8 s with the context and ref of the
+  // screen that restored. Once that screen is gone (left, or the first-run
+  // screen finished) neither can be used: the row in Data and storage holds
+  // the same snapshot.
+  if (!context.mounted) {
+    botToast(localizedMessage((l10n) => l10n.roll_back_from_data_and_storage));
+    return;
+  }
   final l10n = context.l10n;
   final confirmed = await showShioriConfirm(
     context,
@@ -93,7 +102,7 @@ Future<void> offerLibraryRollback(
   } finally {
     if (context.mounted) hideBusyDialog(context);
   }
-  await clearLastLibrarySnapshot();
+  await discardLibrarySnapshotsFrom(safetyBackupPath);
   if (!context.mounted) return;
   ref.invalidate(lastLibrarySnapshotProvider);
   botToast(l10n.roll_back_done);

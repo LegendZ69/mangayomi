@@ -2,13 +2,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mangayomi/eval/aidoku/service.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/track_preference.dart';
 import 'package:mangayomi/modules/library/library_screen.dart';
-import 'package:mangayomi/modules/library/providers/local_archive.dart';
+import 'package:mangayomi/modules/library/widgets/library_dialogs.dart';
 import 'package:mangayomi/modules/main_view/nav_groups.dart';
 import 'package:mangayomi/modules/manga/detail/providers/state_providers.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/detail_explore_sheet.dart';
@@ -24,6 +25,7 @@ import 'package:mangayomi/modules/widgets/cover_hero.dart';
 import 'package:mangayomi/modules/widgets/custom_extended_image_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
+import 'package:mangayomi/services/http/loopback_cover_recovery.dart';
 import 'package:mangayomi/utils/constant.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/extensions/manga_extensions.dart';
@@ -76,6 +78,9 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
   @override
   Widget build(BuildContext context) {
     final l10n = l10nLocalizations(context)!;
+    // A restored or synced row, or a local series whose metadata names none,
+    // has no genre list at all.
+    final genres = widget.manga.genre ?? const <String>[];
     return Stack(
       children: [
         Container(
@@ -147,17 +152,13 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: ShioriSpace.s12,
                     ),
-                    child: widget.manga.genre!.isEmpty
+                    child: genres.isEmpty
                         ? const SizedBox(height: ShioriSpace.s32)
                         : _expanded || context.isTablet
                         ? Wrap(
                             children: [
-                              for (
-                                var i = 0;
-                                i < widget.manga.genre!.length;
-                                i++
-                              )
-                                _genreChip(i, l10n),
+                              for (final genre in genres)
+                                _genreChip(genre, l10n),
                             ],
                           )
                         : SingleChildScrollView(
@@ -165,12 +166,8 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                             child: Row(
                               mainAxisAlignment: MainAxisAlignment.start,
                               children: [
-                                for (
-                                  var i = 0;
-                                  i < widget.manga.genre!.length;
-                                  i++
-                                )
-                                  _genreChip(i, l10n),
+                                for (final genre in genres)
+                                  _genreChip(genre, l10n),
                               ],
                             ),
                           ),
@@ -234,42 +231,55 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                                   ],
                                 ),
                               ),
-                              const Spacer(),
-                              if (widget.onJumpToCurrent != null)
-                                ShioriButton.quiet(
-                                  icon: Symbols.my_location_rounded,
-                                  label: l10n.current_chapter,
-                                  onPressed: widget.onJumpToCurrent,
+                              // Both buttons together are wider than a
+                              // phone leaves beside the count: they share
+                              // what is left and shorten their labels.
+                              Expanded(
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    if (widget.onJumpToCurrent != null)
+                                      Flexible(
+                                        child: ShioriButton.quiet(
+                                          icon: Symbols.my_location_rounded,
+                                          label: l10n.current_chapter,
+                                          onPressed: widget.onJumpToCurrent,
+                                        ),
+                                      ),
+                                    if (widget.isLocalArchive)
+                                      Flexible(
+                                        child: ShioriButton.secondary(
+                                          icon: Symbols.add_rounded,
+                                          label:
+                                              widget.manga.itemType !=
+                                                  ItemType.anime
+                                              ? l10n.add_chapters
+                                              : l10n.add_episodes,
+                                          onPressed: () async {
+                                            final manga = widget.manga;
+                                            if (manga.source == "torrent") {
+                                              addTorrent(context, manga: manga);
+                                            } else {
+                                              final splitChapters =
+                                                  manga.itemType ==
+                                                      ItemType.novel
+                                                  ? await showSplitChaptersDialog(
+                                                      context,
+                                                    )
+                                                  : true;
+                                              if (!context.mounted) return;
+                                              await addLocalChapters(
+                                                context,
+                                                manga,
+                                                splitChapters: splitChapters,
+                                              );
+                                            }
+                                          },
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                              if (widget.isLocalArchive)
-                                ShioriButton.secondary(
-                                  icon: Symbols.add_rounded,
-                                  label: widget.manga.itemType != ItemType.anime
-                                      ? l10n.add_chapters
-                                      : l10n.add_episodes,
-                                  onPressed: () async {
-                                    final manga = widget.manga;
-                                    if (manga.source == "torrent") {
-                                      addTorrent(context, manga: manga);
-                                    } else {
-                                      final splitChapters =
-                                          manga.itemType == ItemType.novel
-                                          ? await showSplitChaptersDialog(
-                                              context,
-                                            )
-                                          : true;
-                                      if (!context.mounted) return;
-                                      await ref.watch(
-                                        importArchivesFromFileProvider(
-                                          itemType: manga.itemType,
-                                          manga,
-                                          init: false,
-                                          splitChapters: splitChapters,
-                                        ).future,
-                                      );
-                                    }
-                                  },
-                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -291,17 +301,16 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
     );
   }
 
-  Widget _genreChip(int index, AppLocalizations l10n) {
+  Widget _genreChip(String genre, AppLocalizations l10n) {
     return DetailGenreChip(
-      label: widget.manga.genre![index],
+      label: genre,
       libraryLabel: l10n.genre_search_library,
       sourceLabel: l10n.genre_search_source,
-      onSelected: (value) => _selectGenre(index, value, l10n),
+      onSelected: (value) => _selectGenre(genre, value, l10n),
     );
   }
 
-  void _selectGenre(int index, int value, AppLocalizations l10n) {
-    final genre = widget.manga.genre![index];
+  void _selectGenre(String genre, int value, AppLocalizations l10n) {
     if (value == 0) {
       context.go(
         libraryRouteFor(widget.manga.itemType),
@@ -326,15 +335,18 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
   }
 
   Widget _coverCard() {
+    final coverUrl = toImgUrl(
+      widget.manga.customCoverFromTracker ?? widget.manga.imageUrl ?? "",
+    );
+    if (widget.manga.customCoverImage == null &&
+        widget.manga.customCoverFromTracker == null) {
+      LoopbackCoverRecovery.track(widget.manga.id, coverUrl);
+    }
     final imageProvider = widget.manga.customCoverImage != null
         ? MemoryImage(widget.manga.customCoverImage as Uint8List)
               as ImageProvider
         : CustomExtendedNetworkImageProvider(
-            toImgUrl(
-              widget.manga.customCoverFromTracker ??
-                  widget.manga.imageUrl ??
-                  "",
-            ),
+            coverUrl,
             headers: widget.manga.isLocalArchive!
                 ? null
                 : ref.watch(
@@ -344,6 +356,8 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                       sourceId: widget.manga.sourceId,
                     ),
                   ),
+            cacheMaxAge: null,
+            timeLimit: const Duration(seconds: 20),
           );
     final id = widget.manga.id;
     final cover = ClipRRect(
@@ -383,6 +397,16 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
     );
   }
 
+  Future<void> _copyTitle() async {
+    final name = widget.manga.name;
+    if (name != null && name.isNotEmpty) {
+      await Clipboard.setData(ClipboardData(text: name));
+      if (mounted) {
+        botToast(context.l10n.error_reports_copied, second: 2);
+      }
+    }
+  }
+
   Widget _titles() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -399,17 +423,11 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
               );
             }
           },
-          onLongPress: () async {
-            final name = widget.manga.name;
-            if (name != null && name.isNotEmpty) {
-              await Clipboard.setData(ClipboardData(text: name));
-              if (mounted) {
-                botToast(context.l10n.error_reports_copied, second: 2);
-              }
-            }
-          },
+          onLongPress: _copyTitle,
+          // A mouse has no long press: the right click copies too.
+          onSecondaryTap: _copyTitle,
           child: Text(
-            widget.manga.name!,
+            widget.manga.name ?? '',
             maxLines: 4,
             overflow: TextOverflow.ellipsis,
             style: context.shiori.text.seriesTitle.copyWith(
@@ -451,7 +469,10 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                   final baseUrl = source.baseUrl;
                   final link = widget.manga.link!.getUrlWithoutDomain;
                   if (baseUrl == null) return;
-                  if (baseUrl.endsWith("/") && link.startsWith("/")) {
+                  final aidokuUrl = aidokuWebUrl(source, widget.manga.link!);
+                  if (aidokuUrl != null) {
+                    url = aidokuUrl;
+                  } else if (baseUrl.endsWith("/") && link.startsWith("/")) {
                     url = baseUrl + link.substring(1);
                   } else if (!baseUrl.endsWith("/") && !link.startsWith("/")) {
                     url = "$baseUrl/$link";
@@ -462,7 +483,7 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                   Map<String, dynamic> data = {
                     'url': url,
                     'sourceId': source.id.toString(),
-                    'title': manga.name!,
+                    'title': manga.name ?? '',
                   };
                   context.push("/mangawebview", extra: data);
                 },

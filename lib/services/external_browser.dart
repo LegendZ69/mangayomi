@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -226,12 +227,19 @@ class ExternalBrowser {
     String authUrl, {
     required String callbackUrlScheme,
   }) async {
-    return Uri.parse(
-      await FlutterWebAuth2.authenticate(
-        url: authUrl,
-        callbackUrlScheme: callbackUrlScheme,
-      ),
-    );
+    try {
+      return Uri.parse(
+        await FlutterWebAuth2.authenticate(
+          url: authUrl,
+          callbackUrlScheme: callbackUrlScheme,
+        ),
+      );
+    } on PlatformException catch (e) {
+      // Closing the auth sheet or window is the user's choice, not a failure
+      // to report: it ends the login like the Linux timeout does.
+      if (e.code == 'CANCELED') return null;
+      rethrow;
+    }
   }
 
   // --- linux desktop files ------------------------------------------------

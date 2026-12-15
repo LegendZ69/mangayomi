@@ -7,6 +7,7 @@ import 'package:shiori/shiori.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' as riv;
+import 'package:mangayomi/eval/model/m_bridge.dart' show botToast;
 import 'package:mangayomi/services/discord_rpc.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/models/chapter.dart';
@@ -20,14 +21,18 @@ import 'package:mangayomi/modules/anime/mixins/anime_track_selection_mixin.dart'
 import 'package:mangayomi/modules/anime/providers/anime_player_controller_provider.dart';
 import 'package:mangayomi/modules/anime/providers/auto_play_next_provider.dart';
 import 'package:mangayomi/modules/anime/utils/playback_media.dart';
+import 'package:mangayomi/modules/anime/utils/playback_speed_memory.dart';
+import 'package:mangayomi/modules/anime/utils/player_fit.dart';
 import 'package:mangayomi/modules/anime/utils/video_filters.dart';
 import 'package:mangayomi/modules/anime/utils/video_prefs.dart';
 import 'package:mangayomi/modules/anime/providers/state_provider.dart';
 import 'package:mangayomi/modules/anime/utils/player_lifecycle.dart';
 import 'package:mangayomi/modules/anime/widgets/anime_screenshot_sheet.dart';
 import 'package:mangayomi/modules/anime/widgets/aniskip_countdown_btn.dart';
+import 'package:mangayomi/modules/anime/widgets/double_speed_indicator.dart';
 import 'package:mangayomi/modules/anime/widgets/gesture_hint_overlay.dart';
 import 'package:mangayomi/modules/anime/widgets/up_next_chip.dart';
+import 'package:mangayomi/modules/anime/widgets/tv_player_controls.dart';
 import 'package:mangayomi/modules/anime/widgets/tv_player_settings_panel.dart';
 import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:mangayomi/modules/anime/widgets/desktop.dart';
@@ -40,6 +45,7 @@ import 'package:mangayomi/modules/more/settings/player/providers/player_state_pr
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mangayomi/modules/reader_common/reader_chapter_navigation.dart';
 import 'package:mangayomi/modules/reader_common/widgets/chapter_bar_title.dart';
 import 'package:mangayomi/modules/reader_common/widgets/reader_app_bar.dart'
     show buildWebViewData;
@@ -52,6 +58,7 @@ import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/language.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/system_ui.dart';
+import 'package:window_manager/window_manager.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart' as generated;
 import 'package:media_kit_video/media_kit_video.dart';
@@ -73,11 +80,26 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
   bool desktopFullScreenPlayer = false;
   bool _episodeReplacementInProgress = false;
   @override
+  void initState() {
+    super.initState();
+    // These routes overlap on an episode change, the players may not.
+    if (platformSupportsAlwaysOnTop) windowAlwaysOnTopSession.retain();
+  }
+
+  @override
   void dispose() {
+    if (platformSupportsAlwaysOnTop) {
+      unawaited(windowAlwaysOnTopSession.release());
+    }
+    // The episode list replaces the route itself and says so with the
+    // readers' flag. Taken here, so that it is not left for a manga reader
+    // to mistake for its own chapter change.
+    final replacedFromOutside = ReaderChapterNavigation.consume();
     if (shouldExitDesktopFullscreenOnDispose(
       isDesktop: isDesktop,
       isFullscreen: desktopFullScreenPlayer,
-      isEpisodeReplacement: _episodeReplacementInProgress,
+      isEpisodeReplacement:
+          _episodeReplacementInProgress || replacedFromOutside,
     )) {
       unawaited(setFullScreen(value: false));
     }
@@ -110,14 +132,26 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
           color: onImage ? Colors.white : null,
           autofocus: isTv,
           icon: const BackButtonIcon(),
-          onPressed: () {
-            restoreSystemUI();
-            Navigator.pop(context);
-          },
+          onPressed: _leaveStateScreen,
         ),
       ),
       body: body,
     );
+  }
+
+  /// Back from the loading, failure and no-video states. After an episode
+  /// change the window is still fullscreen while the next one loads or fails,
+  /// and this state has not been told so: leave it as the player's own back
+  /// button does, so the next player opened starts from the setting again.
+  Future<void> _leaveStateScreen() async {
+    if (isDesktop && ref.read(fullscreenProvider)) {
+      await setFullScreen(value: false);
+      if (!mounted) return;
+      ref.read(fullscreenProvider.notifier).state = false;
+    }
+    _firstTime = true;
+    restoreSystemUI();
+    Navigator.pop(context);
   }
 
   /// The source's own page for the episode, where a viewer can see why it
@@ -149,7 +183,13 @@ class _AnimePlayerViewState extends riv.ConsumerState<AnimePlayerView> {
       data: (data) {
         final (videos, isLocal, infoHashList, mpvDirectory) = data;
         _infoHashList = infoHashList;
-        if (videos.isEmpty && !(episode.manga.value!.isLocalArchive ?? false)) {
+        // Whatever the series: a torrent the user added counts as local and
+        // can still name no video file, and the player cannot open nothing.
+        if (videos.isEmpty) {
+          // Retrying keeps the empty list until the new one is in.
+          if (serversData.isRefreshing || serversData.isReloading) {
+            return _buildLoading();
+          }
           // No video is a failure like another: say so, and offer to try
           // again or to look at the source's page.
           final openWebView = _openWebView;
@@ -242,6 +282,12 @@ enum _AniSkipPhase { none, opening, ending }
 /// When the user first opens a video (on Desktop).
 /// Only used for fullscreen/windowed behavior.
 bool _firstTime = true;
+
+/// The players alive at once, two for a moment on an episode change.
+final _livePlayers = LivePlayers();
+
+/// The desktop player's volume, for the next episode's player.
+final _lastVolume = RememberedPlayerVolume();
 
 class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     with
@@ -371,8 +417,9 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   /// Read once the player starts: dispose() can no longer use ref.
   late final bool _rememberVolume;
+  late final _speedMemory = PlaybackSpeedMemory(_playbackSpeed);
   late final double? rememberedVolume = _rememberVolume
-      ? settingsRepository.current.playerVolume
+      ? _lastVolume.initial(settingsRepository.current.playerVolume)
       : null;
   late final Player _player = Player(
     configuration: PlayerConfiguration(
@@ -380,9 +427,11 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       config: true,
       configDir: useMpvConfig ? widget.mpvDirectory?.path ?? "" : "",
       options: {
-        if (debandingType == DebandingType.cpu) "vf": "gradfun=radius=12",
+        ...decoderVideoFilterOptions(
+          cpuDebanding: debandingType == DebandingType.cpu,
+          yuv420p: useYUV420P,
+        ),
         if (debandingType == DebandingType.gpu) "deband": "yes",
-        if (useYUV420P) "vf": "format=yuv420p",
         if (audioPreferredLang.isNotEmpty) "alang": audioPreferredLang,
         if (enableAudioPitchCorrection) "audio-pitch-correction": "yes",
         "volume-max": "${volumeBoostCap + 100}",
@@ -390,8 +439,10 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
         ...videoFilterOptions(ref.read(videoFiltersStateProvider)),
         // On a desktop the volume is the player's own; a phone's is the
         // system's, which the mobile controls restore.
+        // A boosted level is kept too: no louder than the cap now allows.
         if (isDesktop && rememberedVolume != null)
-          "volume": "${rememberedVolume!.round()}",
+          "volume":
+              "${rememberedVolume!.clamp(0.0, 100.0 + volumeBoostCap).round()}",
         if (audioChannel != AudioChannel.reverseStereo)
           "audio-channels": audioChannel.mpvName,
         if (audioChannel == AudioChannel.reverseStereo)
@@ -498,6 +549,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   late final StreamSubscription<Duration> _currentPositionSub;
   late final StreamSubscription<String> _playerErrorSub;
+  StreamSubscription<double>? _volumeSub;
   StreamSubscription<Tracks>? _tracksSub;
   StreamSubscription<Track>? _trackSub;
 
@@ -521,12 +573,23 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   Future<void> _handlePlaybackCompleted(bool completed) async {
     if (!completed || !mounted) return;
 
-    _watchStopwatch.stop();
     final reportedDuration = _currentTotalDuration.value;
     final totalDuration =
         reportedDuration != null && reportedDuration > Duration.zero
         ? reportedDuration
         : _player.state.duration;
+    if (playbackEndedEarly(
+      position: _player.state.position,
+      total: totalDuration,
+      seenPercent: ref.read(markEpisodeAsSeenTypeStateProvider),
+    )) {
+      // The data ran out, not the episode: keep the place reached, mark
+      // nothing seen and stay here rather than roll on.
+      _setCurrentPosition(true);
+      botToast(context.l10n.video_ended_early, second: 6);
+      return;
+    }
+    _watchStopwatch.stop();
     try {
       await _streamController.completeEpisode(
         totalDuration,
@@ -554,8 +617,12 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   }
 
   Future<void> _seekTo(int absoluteSeconds) async {
-    _tempPosition.value = Duration(seconds: absoluteSeconds);
-    await _player.seek(Duration(seconds: absoluteSeconds));
+    final target = clampSeekTarget(
+      Duration(seconds: absoluteSeconds),
+      _player.state.duration,
+    );
+    _tempPosition.value = target;
+    await _player.seek(target);
     _tempPosition.value = null;
   }
 
@@ -567,6 +634,9 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   Future<void> pushToNewEpisode(BuildContext context, Chapter episode) async {
     if (_routeExitInProgress) return;
     _routeExitInProgress = true;
+    // The player lives until the old route is disposed, after the surface
+    // is retired and the transition: without this its sound goes on.
+    unawaited(_player.pause().catchError((_) {}));
     widget.desktopFullScreenPlayer.call(ref.read(fullscreenProvider));
     widget.onEpisodeReplacement();
     await _retireVideoTexture();
@@ -609,6 +679,25 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     final currentSecs = position.inSeconds;
     _setCurrentAudSub(position, currentSecs);
     _setSkipPhase(currentSecs);
+    _saveProgressWhenDue(position);
+  }
+
+  DateTime _lastProgressSave = DateTime.now();
+
+  /// The position is otherwise written only on leaving the player, which a
+  /// crash, a force quit or the window closed on Linux never reaches.
+  void _saveProgressWhenDue(Duration position) {
+    final now = DateTime.now();
+    final total = _player.state.duration;
+    if (!playbackProgressSaveDue(
+      sinceLastSave: now.difference(_lastProgressSave),
+      position: position,
+      total: total,
+    )) {
+      return;
+    }
+    _lastProgressSave = now;
+    _streamController.setCurrentPosition(position, total, save: true);
   }
 
   void _setCurrentAudSub(Duration position, int secs) {
@@ -703,10 +792,15 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       if (_firstTime) {
         final globalFullscreen = ref.read(fullScreenPlayerStateProvider);
         // Delay fullscreen until after the first frame so the window is ready.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          setFullScreen(value: globalFullscreen);
-          ref.read(fullscreenProvider.notifier).state = globalFullscreen;
-          widget.desktopFullScreenPlayer.call(globalFullscreen);
+        // Off, the setting leaves the window as it is: setting it windowed
+        // took a window the user had made full screen out of it.
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          final isFullScreen = globalFullscreen
+              ? await setFullScreen(value: true)
+              : await windowManager.isFullScreen();
+          if (!mounted) return;
+          ref.read(fullscreenProvider.notifier).state = isFullScreen;
+          widget.desktopFullScreenPlayer.call(isFullScreen);
         });
         _firstTime = false;
       } else {
@@ -729,6 +823,9 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       _unifiedPositionHandler,
     );
     _playerErrorSub = _player.stream.error.listen(reportPlaybackError);
+    if (isDesktop && _rememberVolume) {
+      _volumeSub = _player.stream.volume.listen(_lastVolume.remember);
+    }
     _tracksSub = _player.stream.tracks.listen((_) {
       syncActiveAudioTrackFromMpv();
       syncActiveSubtitleTrackFromMpv();
@@ -745,13 +842,20 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       if (!mounted) return;
       _openMedia(_video.value!, _streamController.getCurrentPosition());
       if (widget.isTorrent) {
+        // A torrent may not be ready at the first open: try once more, but
+        // leave alone a stream that has loaded.
         Future.delayed(const Duration(seconds: 10)).then((_) {
-          if (mounted) {
+          if (mounted &&
+              shouldReopenTorrentStream(
+                loadedDuration: _player.state.duration,
+              )) {
             _openMedia(_video.value!, _streamController.getCurrentPosition());
           }
         });
       }
-      _setPlaybackSpeed(ref.read(defaultPlayBackSpeedStateProvider));
+      _setPlaybackSpeed(
+        _speedMemory.start(ref.read(defaultPlayBackSpeedStateProvider)),
+      );
       if (ref.read(enableAniSkipStateProvider)) _initAniSkip();
     });
     initCustomButton();
@@ -769,11 +873,16 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
       });
     }
     WidgetsBinding.instance.addObserver(this);
+    // Counted last: a start that threw is never disposed, and would be
+    // counted for good.
+    _livePlayers.enter();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
+    // Hidden too: a minimised window, which on desktop never gets paused.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _watchStopwatch.stop();
       _setCurrentPosition(true);
@@ -861,13 +970,17 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     _setCurrentPosition(true, saveWatchTime: true);
     if (isDesktop && _rememberVolume) {
       final volume = _player.state.volume;
-      settingsRepository.update((s) => s.playerVolume = volume);
+      // This device's own state (a phone keeps its 0-1 system volume in the
+      // same field), not a settings change to carry to the other devices.
+      settingsRepository.updateLocalState((s) => s.playerVolume = volume);
     }
+    _speedMemory.save(_playbackSpeed.value);
     final playerCleanup = disposePlaybackSession(
       listenerCancellations: [
         _completed.cancel(),
         _currentPositionSub.cancel(),
         _playerErrorSub.cancel(),
+        if (_volumeSub != null) _volumeSub!.cancel(),
         _currentTotalDurationSub.cancel(),
         if (_tracksSub != null) _tracksSub!.cancel(),
         if (_trackSub != null) _trackSub!.cancel(),
@@ -895,9 +1008,13 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
     _subDelayController.dispose();
     _audioDelayController.dispose();
     _subSpeedController.dispose();
-    if (!isDesktop) _setLandscapeMode(false);
-    discordRpc?.showIdleText();
-    discordRpc?.showOriginalTimestamp();
+    // The next episode's player may already be up, with its own orientation
+    // and presence set: only the last player to leave gives them back.
+    if (_livePlayers.leave()) {
+      if (!isDesktop) _setLandscapeMode(false);
+      discordRpc?.showIdleText();
+      discordRpc?.showOriginalTimestamp();
+    }
     _streamController.keepAliveLink?.close();
     if (widget.isTorrent) {
       for (final hash in widget.infoHashList) {
@@ -940,22 +1057,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
   }
 
   Future<void> _changeFitLabel(WidgetRef ref) async {
-    List<BoxFit> fitList = [
-      BoxFit.contain,
-      BoxFit.cover,
-      BoxFit.fill,
-      BoxFit.fitHeight,
-      BoxFit.fitWidth,
-      BoxFit.scaleDown,
-      BoxFit.none,
-    ];
     _showFitLabel.value = true;
-    BoxFit? fit;
-    if (fitList.indexOf(_fit.value) < fitList.length - 1) {
-      fit = fitList[fitList.indexOf(_fit.value) + 1];
-    } else {
-      fit = fitList[0];
-    }
+    final fit = nextPlayerFit(_fit.value);
     _fit.value = fit;
     _key.currentState?.update(fit: fit);
     final label = fit.name.toUpperCase();
@@ -969,7 +1072,9 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
 
   Future<void> _toggleFullscreen(bool isFullscreen) async {
     if (isDesktop) {
-      final isFullScreen = await setFullScreen(value: !isFullscreen);
+      // From the window itself: it may have changed outside the player.
+      final isFullScreen = await setFullScreen();
+      if (!mounted) return;
       ref.read(fullscreenProvider.notifier).state = isFullScreen;
       widget.desktopFullScreenPlayer.call(isFullScreen);
     } else {
@@ -1032,7 +1137,13 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             key: _key,
             controls: (state) => _overVideoFilters(
               (isTv && ref.read(tvPlayerStyleProvider))
-                  ? (_tvSettingsOpen ? const SizedBox.shrink() : tvControls())
+                  ? TvSubtitleLayer(
+                      controller: _controller,
+                      useLibass: useLibass,
+                      child: _tvSettingsOpen
+                          ? const SizedBox.shrink()
+                          : tvControls(),
+                    )
                   : (isDesktop || isTv)
                   ? DesktopControllerWidget(
                       videoController: _controller,
@@ -1057,6 +1168,9 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
                       chapterMarks: _chapterMarks,
                       revealControls: _revealControls,
                       skipRanges: _skipRanges,
+                      openEpisode: (episode) =>
+                          pushToNewEpisode(context, episode),
+                      maxVolume: 100.0 + volumeBoostCap,
                     )
                   : MobileControllerWidget(
                       videoController: _controller,
@@ -1068,6 +1182,8 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
                       chapterMarks: _chapterMarks,
                       isLocked: _isLocked,
                       skipRanges: _skipRanges,
+                      openEpisode: (episode) =>
+                          pushToNewEpisode(context, episode),
                     ),
             ),
             controller: _controller,
@@ -1079,49 +1195,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
           )
         else
           const SizedBox.expand(),
-        Stack(
-          alignment: AlignmentDirectional.center,
-          children: [
-            Positioned(
-              top: 30,
-              child: ValueListenableBuilder<bool>(
-                valueListenable: _isDoubleSpeed,
-                builder: (context, snapshot, _) {
-                  return Text.rich(
-                    textAlign: TextAlign.center,
-                    TextSpan(
-                      style: TextStyle(
-                        background: Paint()
-                          ..color = context.shiori.color.ink0
-                          ..strokeWidth = 30.0
-                          ..strokeJoin = StrokeJoin.round
-                          ..style = PaintingStyle.stroke,
-                      ),
-                      children: snapshot
-                          ? [
-                              TextSpan(
-                                text: " 2X ",
-                                style: TextStyle(
-                                  fontSize: context.shiori.text.body.fontSize,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              WidgetSpan(
-                                alignment: PlaceholderAlignment.middle,
-                                child: Icon(
-                                  Symbols.fast_forward_rounded,
-                                  fill: 1,
-                                ),
-                              ),
-                            ]
-                          : [],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
+        DoubleSpeedIndicator(active: _isDoubleSpeed),
         // Above the floating panel, on its right edge, where the eye already
         // goes for what comes next.
         if (enableAniSkip && (_hasOpeningSkip || _hasEndingSkip))
@@ -1240,6 +1314,7 @@ class _AnimeStreamPageState extends riv.ConsumerState<AnimeStreamPage>
             headerFocusNode: _tvPanelFocus,
             onExitLeft: () => _tvVideoFocus.requestFocus(),
             onClose: () => setState(() => _tvSettingsOpen = false),
+            shadersAvailable: useMpvConfig,
           ),
         ],
       ),

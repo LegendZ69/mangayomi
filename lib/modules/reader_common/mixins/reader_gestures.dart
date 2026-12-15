@@ -64,7 +64,8 @@ String readerShortcutLabel(ReaderShortcut shortcut, AppLocalizations l10n) =>
 /// before another key, left the chapter; chapters are N, P and the page
 /// keys now. Space turns the page, M shows the bars, F goes full screen,
 /// +, − and 0 zoom, and ? or F1 lists them all ([readerShortcutKeys]).
-/// Every key but ? and F1 comes from the user's [bindings].
+/// Every key but ? and F1 comes from the user's [bindings], and those two
+/// as well once bound there.
 class ReaderKeyboardHandler {
   final VoidCallback? onEscape;
   final VoidCallback? onFullScreen;
@@ -105,11 +106,6 @@ class ReaderKeyboardHandler {
   bool handleKeyEvent(KeyEvent event, {bool isReverseHorizontal = false}) {
     if (event is! KeyDownEvent) return false;
     var key = event.logicalKey;
-    if (key == LogicalKeyboardKey.question ||
-        key == LogicalKeyboardKey.slash ||
-        key == LogicalKeyboardKey.f1) {
-      return _run(onShowShortcuts);
-    }
     // Right to left, the horizontal arrows turn the other way.
     if (isReverseHorizontal) {
       key = switch (key) {
@@ -127,6 +123,14 @@ class ReaderKeyboardHandler {
           sameKindAs: ReaderShortcut.leave,
         ) ??
         shortcutFor(bindings, KeyCombo(key), sameKindAs: ReaderShortcut.leave);
+    // ? and F1 list the shortcuts, unless the user bound the key to one:
+    // the settings accept them, and the key then does what it says there.
+    if (shortcut == null &&
+        (key == LogicalKeyboardKey.question ||
+            key == LogicalKeyboardKey.slash ||
+            key == LogicalKeyboardKey.f1)) {
+      return _run(onShowShortcuts);
+    }
     return _run(switch (shortcut) {
       ReaderShortcut.previousPage => onPreviousPage,
       ReaderShortcut.nextPage => onNextPage,

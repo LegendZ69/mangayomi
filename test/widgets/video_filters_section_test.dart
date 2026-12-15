@@ -136,4 +136,36 @@ void main() {
     final red = pixels.$2 >> 24;
     expect(red, closeTo(0xBF, 2), reason: 'beneath the layer: brightened');
   });
+
+  // The only test here that writes through the settings queue: a write
+  // queued in an earlier test would wait on that test's fake clock.
+  testWidgets('a slider is written once, when let go of', (tester) async {
+    final applied = <int>[];
+    await tester.pumpWidget(
+      host(
+        VideoFiltersSection(
+          available: const [VideoFilter.brightness],
+          onApply: (_, value) => applied.add(value),
+        ),
+      ),
+    );
+    List<int>? stored() => isar.settings.getSync(227)!.playerVideoFilters;
+    final before = stored();
+
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(Slider)),
+    );
+    await tester.pump();
+    await gesture.moveBy(const Offset(60, 0));
+    await tester.pump();
+    await gesture.moveBy(const Offset(60, 0));
+    await tester.pump();
+    expect(stored(), before, reason: 'nothing written mid-drag');
+    expect(applied, isNotEmpty, reason: 'the picture follows the thumb');
+
+    await gesture.up();
+    await tester.pump();
+    expect(stored()![VideoFilter.brightness.index], applied.last);
+    expect(applied.last, isNot(0));
+  });
 }

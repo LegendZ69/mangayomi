@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/page.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 
@@ -24,11 +25,7 @@ class ChapterCache {
 
   static bool _isLoopbackProxyUrl(String url) {
     final uri = Uri.tryParse(url);
-    if (uri == null) return false;
-    return (uri.host == '127.0.0.1' ||
-            uri.host == 'localhost' ||
-            uri.host == '::1') &&
-        uri.path.startsWith('/image/');
+    return uri != null && isLoopbackProxyUrl(uri);
   }
 
   @visibleForTesting
@@ -130,8 +127,12 @@ class ChapterCache {
       };
 
       await file.writeAsString(jsonEncode(data), flush: true);
-      // Evict oldest entries if total cache size exceeds 100 MB
-      await trimCache();
+      // Evict oldest entries if total cache size exceeds 100 MB. Writes that
+      // land while a trim runs share it: a batch download writes many lists at
+      // once, and each rescanning the whole directory would be wasted.
+      await (_pendingTrim ??= trimCache().whenComplete(
+        () => _pendingTrim = null,
+      ));
     } catch (e) {
       if (kDebugMode) {
         debugPrint('ChapterCache.putPageListToCache error: $e');
@@ -141,6 +142,9 @@ class ChapterCache {
 
   /// Maximum cache size on disk matching Mihon's PARAMETER_CACHE_SIZE (100 MB).
   static const int maxCacheSizeBytes = 100 * 1024 * 1024;
+
+  /// The trim a write started, while it runs.
+  Future<void>? _pendingTrim;
 
   /// Removes the cached page list for [chapter].
   Future<void> remove(Chapter chapter) async {
@@ -161,10 +165,12 @@ class ChapterCache {
       final dir = await _getCacheDirectory();
       if (!await dir.exists()) return;
 
-      final files = dir
-          .listSync()
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.json'))
+      // Listed and stated asynchronously: entries are small, so the cap allows
+      // tens of thousands of them, and this runs on the UI isolate.
+      final files = await dir
+          .list()
+          .where((e) => e is File && e.path.endsWith('.json'))
+          .cast<File>()
           .toList();
 
       int currentSize = 0;
@@ -172,7 +178,7 @@ class ChapterCache {
 
       for (final file in files) {
         try {
-          final stat = file.statSync();
+          final stat = await file.stat();
           currentSize += stat.size;
           fileStats.add((file: file, size: stat.size, modified: stat.modified));
         } catch (error, stackTrace) {

@@ -42,14 +42,16 @@ class MediaIndicatorBuilder extends StatelessWidget {
         builder: (context, value, _) => Visibility(
           visible: showAtZero || value > 0,
           child: IgnorePointer(
+            // Physical sides, not directional ones: the swipes are on the
+            // screen's left and right halves in every language.
             child: Align(
               alignment: isVolumeIndicator
-                  ? AlignmentDirectional.centerEnd
-                  : AlignmentDirectional.centerStart,
+                  ? Alignment.centerRight
+                  : Alignment.centerLeft,
               child: Padding(
-                padding: EdgeInsetsDirectional.only(
-                  start: insets.left + ShioriSpace.s32,
-                  end: insets.right + ShioriSpace.s32,
+                padding: EdgeInsets.only(
+                  left: insets.left + ShioriSpace.s32,
+                  right: insets.right + ShioriSpace.s32,
                 ),
                 child: ShioriGestureGauge(
                   key: ValueKey(

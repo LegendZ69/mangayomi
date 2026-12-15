@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:isar_community/isar.dart';
 import 'package:mangayomi/repositories/db.dart';
@@ -14,6 +15,16 @@ class SettingsRepository {
       return isar.settings.getSync(227);
     } catch (error, stackTrace) {
       recordError(error, stack: stackTrace, source: 'settings_repository');
+      return null;
+    }
+  }
+
+  /// Like [currentOrNull], without recording an error when Isar has not been
+  /// opened (e.g. standalone widget tests).
+  Settings? get currentIfReady {
+    try {
+      return Isar.instanceNames.isEmpty ? null : isar.settings.getSync(227);
+    } catch (_) {
       return null;
     }
   }
@@ -34,8 +45,11 @@ class SettingsRepository {
       // control into a null-check crash. Recreate the singleton row with its
       // model defaults and apply the requested change in the same transaction.
       final s = currentOrNull ?? Settings();
+      final before = _syncedPart(s);
       mutate(s);
-      s.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      if (_syncedPart(s) != before) {
+        s.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      }
       isar.settings.putSync(s);
     });
   });
@@ -56,10 +70,31 @@ class SettingsRepository {
   // provider's cached param) rather than wanting a freshly-fetched one.
   Future<void> save(Settings s) => dbWriteQueue.run(() {
     isar.writeTxnSync(() {
-      s.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      final stored = currentOrNull;
+      if (stored == null || _syncedPart(stored) != _syncedPart(s)) {
+        s.updatedAt = DateTime.now().millisecondsSinceEpoch;
+      } else {
+        // The caller's copy may be older than the row: keep the row's stamp.
+        s.updatedAt = stored.updatedAt;
+      }
       isar.settings.putSync(s);
     });
   });
+
+  // What sync sends of the row (see _settingsToWire in the sync collector).
+  // The row syncs as one unit and the newest updatedAt wins, so a write that
+  // leaves this unchanged (cookies, a page index, per-series lists, the
+  // download queue) must not stamp it: this device's stale copy would then
+  // undo a change made on another device.
+  static String _syncedPart(Settings s) {
+    final json = s.toJson()
+      ..remove('updatedAt')
+      ..remove('cookiesList');
+    for (final key in deviceLocalSettingsKeys) {
+      json.remove(key);
+    }
+    return jsonEncode(json);
+  }
 
   // Sync primitive below is for callers already inside a write transaction
   // opened by transaction()/writeTransaction() — it doesn't queue on its own.

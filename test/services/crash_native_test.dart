@@ -96,6 +96,27 @@ void main() {
     expect(CrashReports.latest!.screen, 'startup');
   });
 
+  // An FFI plugin loaded with dlopen keeps its symbols out of the process's
+  // view, so looking there left Android and Linux without a handler.
+  test('the handler is looked up in the Rust library where it is a plugin', () {
+    expect(
+      NativeCrashHandler.libraryNameFor('android'),
+      'librust_lib_mangayomi.so',
+    );
+    expect(
+      NativeCrashHandler.libraryNameFor('linux'),
+      'librust_lib_mangayomi.so',
+    );
+    // Linked into the executable, so the process finds it.
+    expect(NativeCrashHandler.libraryNameFor('ios'), isNull);
+    expect(NativeCrashHandler.libraryNameFor('macos'), isNull);
+  });
+
+  test('setting the context without the symbol is harmless', () {
+    expect(() => NativeCrashHandler.setContext('/library'), returnsNormally);
+    expect(() => NativeCrashHandler.setContext('/library'), returnsNormally);
+  });
+
   test('a missing directory is survivable', () async {
     await CrashReports.init(directory);
     await NativeCrashHandler.init(null);

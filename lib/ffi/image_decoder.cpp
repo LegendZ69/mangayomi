@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 #pragma comment(lib, "ole32.lib")
@@ -160,14 +161,20 @@ struct BmpDecoderContext {
     int height;
     int pixel_offset;
     bool is_top_down;
+    bool has_alpha;
 };
 
 static BmpDecoderContext* init_bmp_decoder(const char* file_path, int* out_width, int* out_height) {
     FILE* f = fopen(file_path, "rb");
     if (!f) return NULL;
 
-    unsigned char header[54];
-    if (fread(header, 1, 54, f) != 54) {
+    // The 54-byte header, then the channel masks of BI_BITFIELDS, which sit
+    // at 54 whatever the info header's size. A file too short for them is
+    // still read: the masks are only looked at when it has them.
+    unsigned char header[70];
+    memset(header, 0, sizeof(header));
+    size_t header_read = fread(header, 1, sizeof(header), f);
+    if (header_read < 54) {
         fclose(f);
         return NULL;
     }
@@ -181,9 +188,48 @@ static BmpDecoderContext* init_bmp_decoder(const char* file_path, int* out_width
     int width          = read_int32_le(&header[18]);
     int height         = read_int32_le(&header[22]);
     int pixel_offset   = read_int32_le(&header[10]);
+    int info_size      = read_int32_le(&header[14]);
     int bits_per_pixel = read_int16_le(&header[28]);
+    int compression    = read_int32_le(&header[30]);
 
     if (bits_per_pixel != 32) {
+        fclose(f);
+        return NULL;
+    }
+
+    // BI_RGB (0) is BGRX: its fourth byte is reserved, often 0, and the page
+    // is opaque, as Flutter's own decoder draws it. BI_BITFIELDS (3) and
+    // BI_ALPHABITFIELDS (6) are read only in that same byte order; the alpha
+    // mask is there from a V3 info header on, or with BI_ALPHABITFIELDS.
+    // Anything else is left to the platform decoder rather than shown in the
+    // wrong colours.
+    bool has_alpha = false;
+    if (compression == 3 || compression == 6) {
+        if (header_read < 66 ||
+            (unsigned int)read_int32_le(&header[54]) != 0x00FF0000u ||
+            (unsigned int)read_int32_le(&header[58]) != 0x0000FF00u ||
+            (unsigned int)read_int32_le(&header[62]) != 0x000000FFu) {
+            fclose(f);
+            return NULL;
+        }
+        if ((info_size >= 56 || compression == 6) && header_read >= 70) {
+            unsigned int alpha_mask = (unsigned int)read_int32_le(&header[66]);
+            if (alpha_mask != 0 && alpha_mask != 0xFF000000u) {
+                fclose(f);
+                return NULL;
+            }
+            has_alpha = alpha_mask != 0;
+        }
+    } else if (compression != 0) {
+        fclose(f);
+        return NULL;
+    }
+
+    // The size comes from the file: a page a source served, or one in an
+    // archive. A width whose row overflows int, or rows past the end of the
+    // file, had the reads below run far past their buffers.
+    if (width <= 0 || width > INT_MAX / 4 || height == 0 || height == INT_MIN ||
+        pixel_offset < 54) {
         fclose(f);
         return NULL;
     }
@@ -194,12 +240,28 @@ static BmpDecoderContext* init_bmp_decoder(const char* file_path, int* out_width
         is_top_down = true;
     }
 
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long file_size = ftell(f);
+    if (file_size < 0 ||
+        (long long)pixel_offset + (long long)width * 4 * height > (long long)file_size) {
+        fclose(f);
+        return NULL;
+    }
+
     BmpDecoderContext* ctx = (BmpDecoderContext*)malloc(sizeof(BmpDecoderContext));
+    if (!ctx) {
+        fclose(f);
+        return NULL;
+    }
     ctx->file = f;
     ctx->width = width;
     ctx->height = height;
     ctx->pixel_offset = pixel_offset;
     ctx->is_top_down = is_top_down;
+    ctx->has_alpha = has_alpha;
 
     *out_width = width;
     *out_height = height;
@@ -208,6 +270,12 @@ static BmpDecoderContext* init_bmp_decoder(const char* file_path, int* out_width
 
 static bool decode_bmp_region(BmpDecoderContext* ctx, int left, int top, int right, int bottom, int sample_size, unsigned char* out_rgba_buffer) {
     if (!ctx || !ctx->file || !out_rgba_buffer) return false;
+    // A region outside the image read past the row buffer. One that only
+    // runs past its edge, as the right half of an odd width rounds to in
+    // MinSubsamplingImage, repeats the edge pixels below instead of failing:
+    // the caller sized its buffer for the whole region.
+    if (sample_size <= 0 || left < 0 || top < 0 ||
+        left >= ctx->width || top >= ctx->height) return false;
 
     int dest_width  = (right - left) / sample_size;
     int dest_height = (bottom - top) / sample_size;
@@ -222,6 +290,7 @@ static bool decode_bmp_region(BmpDecoderContext* ctx, int left, int top, int rig
 
     for (int dy = 0; dy < dest_height; dy++) {
         int sy = top + dy * sample_size;
+        if (sy >= ctx->height) sy = ctx->height - 1;
         int file_y = ctx->is_top_down ? sy : (ctx->height - 1 - sy);
         long row_offset = (long)ctx->pixel_offset + (long)file_y * row_stride;
 
@@ -237,11 +306,21 @@ static bool decode_bmp_region(BmpDecoderContext* ctx, int left, int top, int rig
         unsigned char* dest_row = out_rgba_buffer + dy * dest_width * 4;
         for (int dx = 0; dx < dest_width; dx++) {
             int sx = left + dx * sample_size;
+            if (sx >= ctx->width) sx = ctx->width - 1;
             const unsigned char* bgra = row_buf + sx * 4;
-            dest_row[dx * 4]     = bgra[2]; // R
-            dest_row[dx * 4 + 1] = bgra[1]; // G
-            dest_row[dx * 4 + 2] = bgra[0]; // B
-            dest_row[dx * 4 + 3] = bgra[3]; // A
+            if (!ctx->has_alpha) {
+                dest_row[dx * 4]     = bgra[2]; // R
+                dest_row[dx * 4 + 1] = bgra[1]; // G
+                dest_row[dx * 4 + 2] = bgra[0]; // B
+                dest_row[dx * 4 + 3] = 255;     // the reserved byte is not alpha
+                continue;
+            }
+            // BMP alpha is straight; Flutter takes rgba8888 as premultiplied.
+            unsigned int a = bgra[3];
+            dest_row[dx * 4]     = (unsigned char)((bgra[2] * a + 127) / 255);
+            dest_row[dx * 4 + 1] = (unsigned char)((bgra[1] * a + 127) / 255);
+            dest_row[dx * 4 + 2] = (unsigned char)((bgra[0] * a + 127) / 255);
+            dest_row[dx * 4 + 3] = (unsigned char)a;
         }
     }
 
@@ -480,21 +559,45 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
     CFNumberRef height_num = (CFNumberRef)CFDictionaryGetValue(properties, kCGImagePropertyPixelHeight);
     if (width_num) CFNumberGetValue(width_num, kCFNumberIntType, &w);
     if (height_num) CFNumberGetValue(height_num, kCFNumberIntType, &h);
+    int orientation = 1;
+    CFNumberRef orientation_num = (CFNumberRef)CFDictionaryGetValue(properties, kCGImagePropertyOrientation);
+    if (orientation_num) CFNumberGetValue(orientation_num, kCFNumberIntType, &orientation);
     CFRelease(properties);
 
-    // Decode the full image once and cache it — avoids re-decoding on every tile call.
-    // kCGImageSourceShouldCacheImmediately ensures immediate decode into memory.
-    CFStringRef cache_key = kCGImageSourceShouldCacheImmediately;
-    CFDictionaryRef decode_opts = CFDictionaryCreate(NULL,
-        (const void**)&cache_key, (const void*[]){ kCFBooleanTrue },
-        1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CGImageRef cached_image = CGImageSourceCreateImageAtIndex(source, 0, decode_opts);
-    CFRelease(decode_opts);
+    CGImageRef cached_image = NULL;
+    if (orientation > 1 && orientation <= 8) {
+        // A photo's EXIF orientation (a page shot with a phone): the pixels
+        // are stored turned, and CreateImageAtIndex keeps them so. Flutter's
+        // own decoder shows them upright, as does the crop thumbnail, which is
+        // made with the transform. A full-size thumbnail with the transform
+        // is the image upright; the size is read from it below.
+        int max_size = w > h ? w : h;
+        CFNumberRef max_size_num = CFNumberCreate(NULL, kCFNumberIntType, &max_size);
+        CFTypeRef keys[4] = { kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCacheImmediately };
+        CFTypeRef values[4] = { kCFBooleanTrue, max_size_num, kCFBooleanTrue, kCFBooleanTrue };
+        CFDictionaryRef upright_opts = CFDictionaryCreate(NULL, keys, values, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFRelease(max_size_num);
+        cached_image = CGImageSourceCreateThumbnailAtIndex(source, 0, upright_opts);
+        CFRelease(upright_opts);
+        if (cached_image) {
+            w = (int)CGImageGetWidth(cached_image);
+            h = (int)CGImageGetHeight(cached_image);
+        }
+    } else {
+        // Decode the full image once and cache it — avoids re-decoding on every tile call.
+        // kCGImageSourceShouldCacheImmediately ensures immediate decode into memory.
+        CFStringRef cache_key = kCGImageSourceShouldCacheImmediately;
+        CFDictionaryRef decode_opts = CFDictionaryCreate(NULL,
+            (const void**)&cache_key, (const void*[]){ kCFBooleanTrue },
+            1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        cached_image = CGImageSourceCreateImageAtIndex(source, 0, decode_opts);
+        CFRelease(decode_opts);
+    }
     if (!cached_image) {
         CFRelease(source);
         return NULL;
     }
-    
+
     ImageDecoderContext* ctx = (ImageDecoderContext*)malloc(sizeof(ImageDecoderContext));
     ctx->type = TYPE_NATIVE;
     ctx->width = w;
@@ -1159,9 +1262,12 @@ bool decode_region(ImageDecoderContext* ctx, int left, int top, int right, int b
         return false;
     }
 
+    // Premultiplied, as Flutter takes rgba8888 and the other decoders give
+    // it: straight alpha drew transparent pixels in the colour they kept.
+    // The auto-crop above keeps straight alpha, which its classifier reads.
     hr = converter->Initialize(
         scaler,
-        GUID_WICPixelFormat32bppRGBA,
+        GUID_WICPixelFormat32bppPRGBA,
         WICBitmapDitherTypeNone,
         NULL,
         0.0f,
@@ -1301,7 +1407,15 @@ static unsigned char* decode_jpeg_rgba(const char* file_path, int* out_w, int* o
     cinfo.err = p_jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = linux_jpeg_error_exit;
 
+    // Declared before setjmp, and volatile, so the error branch still has
+    // them: a file cut short fails in read_scanlines, after they were
+    // allocated, and leaked the whole image each time it was opened.
+    unsigned char* volatile rgba = NULL;
+    unsigned char* volatile row_rgb = NULL;
+
     if (setjmp(jerr.setjmp_buffer)) {
+        free(rgba);
+        free(row_rgb);
         p_jpeg_destroy_decompress(&cinfo);
         fclose(f);
         return NULL;
@@ -1318,14 +1432,14 @@ static unsigned char* decode_jpeg_rgba(const char* file_path, int* out_w, int* o
     int w = (int)cinfo.output_width;
     int h = (int)cinfo.output_height;
 
-    unsigned char* rgba = (unsigned char*)malloc((size_t)w * h * 4);
+    rgba = (unsigned char*)malloc((size_t)w * h * 4);
     if (!rgba) {
         p_jpeg_destroy_decompress(&cinfo);
         fclose(f);
         return NULL;
     }
 
-    unsigned char* row_rgb = (unsigned char*)malloc((size_t)w * 3);
+    row_rgb = (unsigned char*)malloc((size_t)w * 3);
     if (!row_rgb) {
         free(rgba);
         p_jpeg_destroy_decompress(&cinfo);
@@ -1347,6 +1461,7 @@ static unsigned char* decode_jpeg_rgba(const char* file_path, int* out_w, int* o
     }
 
     free(row_rgb);
+    row_rgb = NULL; // finish_decompress can still fail into the branch above
     p_jpeg_finish_decompress(&cinfo);
     p_jpeg_destroy_decompress(&cinfo);
     fclose(f);
@@ -1487,8 +1602,16 @@ static unsigned char* decode_png_rgba(const char* file_path, int* out_w, int* ou
     png_infop info = p_png_create_info_struct(png);
     if (!info) { p_png_destroy_read_struct(&png, NULL, NULL); fclose(f); return NULL; }
 
+    // Declared before setjmp, and volatile, so the error branch still has
+    // them: a file cut short fails in png_read_image, after they were
+    // allocated, and leaked the whole image each time it was opened.
+    unsigned char* volatile rgba = NULL;
+    png_bytep* volatile rows = NULL;
+
     jmp_buf* jmpbuf_ptr = p_png_set_longjmp_fn(png, longjmp, sizeof(jmp_buf));
     if (!jmpbuf_ptr || setjmp(*jmpbuf_ptr)) {
+        free(rgba);
+        free(rows);
         p_png_destroy_read_struct(&png, &info, NULL);
         fclose(f);
         return NULL;
@@ -1520,14 +1643,14 @@ static unsigned char* decode_png_rgba(const char* file_path, int* out_w, int* ou
 
     p_png_read_update_info(png, info);
 
-    unsigned char* rgba = (unsigned char*)malloc((size_t)w * h * 4);
+    rgba = (unsigned char*)malloc((size_t)w * h * 4);
     if (!rgba) {
         p_png_destroy_read_struct(&png, &info, NULL);
         fclose(f);
         return NULL;
     }
 
-    png_bytep* rows = (png_bytep*)malloc((size_t)h * sizeof(png_bytep));
+    rows = (png_bytep*)malloc((size_t)h * sizeof(png_bytep));
     if (!rows) {
         free(rgba);
         p_png_destroy_read_struct(&png, &info, NULL);
@@ -1831,6 +1954,22 @@ static int linux_is_webp(const char* file_path) {
 }
 
 // ---------------------------------------------------------------------------
+// Flutter takes rgba8888 pixels as premultiplied, which is what the Apple and
+// Android decoders give. libpng, libwebp and libavif give straight alpha, so
+// translucent edges were drawn with bright halos and transparent pixels in
+// the colour they kept.
+// ---------------------------------------------------------------------------
+static void premultiply_rgba(unsigned char* px, size_t count) {
+    for (size_t i = 0; i < count; i++, px += 4) {
+        unsigned int a = px[3];
+        if (a == 255) continue;
+        px[0] = (unsigned char)((px[0] * a + 127) / 255);
+        px[1] = (unsigned char)((px[1] * a + 127) / 255);
+        px[2] = (unsigned char)((px[2] * a + 127) / 255);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Autocrop helper for the Linux RGBA buffer
 // ---------------------------------------------------------------------------
 static void perform_linux_autocrop(ImageDecoderContext* ctx) {
@@ -1968,6 +2107,9 @@ ImageDecoderContext* init_decoder(const char* file_path, bool crop_borders, int*
         }
         return NULL;
     }
+
+    // JPEG has no alpha.
+    if (!is_jpeg) premultiply_rgba(rgba, (size_t)w * h);
 
     ImageDecoderContext* ctx = (ImageDecoderContext*)malloc(sizeof(ImageDecoderContext));
     ctx->type = TYPE_NATIVE;

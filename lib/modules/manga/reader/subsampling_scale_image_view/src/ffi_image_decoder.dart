@@ -255,10 +255,26 @@ class FfiImageDecoder {
     final Map<String, bool> lruOrder = {};
     const int maxCacheSize = 5;
 
+    void freeAll() {
+      for (final ctx in cachedContexts.values) {
+        if (ctx.address != 0) {
+          _freeDecoder(ctx);
+        }
+      }
+      cachedContexts.clear();
+      lruOrder.clear();
+      cachedDimensions.clear();
+    }
+
     receivePort.listen((message) async {
       if (message is Map<String, dynamic>) {
         final responsePort = message['responsePort'] as SendPort;
         final action = message['action'] as String?;
+        if (action == 'releaseAll') {
+          freeAll();
+          responsePort.send(true);
+          return;
+        }
         final params = DecodeParams.fromJson(message['params']);
 
         final key = "${params.filePath}_${params.cropBorders}";
@@ -334,13 +350,22 @@ class FfiImageDecoder {
         // Calculates required size for destination pixel buffer (RGBA)
         final int rectWidth = params.right - params.left;
         final int rectHeight = params.bottom - params.top;
+        // Answered, as a failed allocation is below: a throw out of this
+        // listener ends the isolate unanswered, and every decode after it
+        // then waits for good.
+        if (params.sampleSize <= 0 ||
+            rectWidth < params.sampleSize ||
+            rectHeight < params.sampleSize) {
+          responsePort.send({'success': false, 'error': "Empty region."});
+          return;
+        }
         final int destWidth = rectWidth ~/ params.sampleSize;
         final int destHeight = rectHeight ~/ params.sampleSize;
         final int bufferSize = destWidth * destHeight * 4;
 
-        final Pointer<Uint8> rgbaBuffer = calloc<Uint8>(bufferSize);
-
+        Pointer<Uint8>? rgbaBuffer;
         try {
+          rgbaBuffer = calloc<Uint8>(bufferSize);
           final bool success = _decodeRegion(
             ctx,
             params.left,
@@ -364,21 +389,27 @@ class FfiImageDecoder {
             'height': imgHeight,
           });
         } catch (e) {
-          calloc.free(rgbaBuffer);
+          if (rgbaBuffer != null) calloc.free(rgbaBuffer);
           responsePort.send({'success': false, 'error': "FFI error: $e"});
         }
       } else if (message == 'dispose') {
-        for (final ctx in cachedContexts.values) {
-          if (ctx.address != 0) {
-            _freeDecoder(ctx);
-          }
-        }
-        cachedContexts.clear();
-        lruOrder.clear();
-        cachedDimensions.clear();
+        freeAll();
         receivePort.close();
       }
     });
+  }
+
+  /// Frees every decoder the isolate keeps for the pages read last.
+  ///
+  /// Each holds its page's pixels and, on Windows (and for BMP everywhere),
+  /// its file open, which kept a chapter from being deleted once its reader
+  /// closed. Completes once they are freed.
+  Future<void> releaseAll() async {
+    final sendPort = _sendPort;
+    if (sendPort == null) return;
+    final done = ReceivePort();
+    sendPort.send({'action': 'releaseAll', 'responsePort': done.sendPort});
+    await done.first;
   }
 
   Future<DecodeResult?> decodeRegionAsync(
@@ -452,9 +483,11 @@ class FfiImageDecoder {
         final bPriority = b.action == 'getDimensions'
             ? 1000
             : b.params.sampleSize;
-        return bPriority.compareTo(
-          aPriority,
-        ); // descending: highest priority last for removeLast
+        // Ascending, the newest last within a priority: removeLast takes the
+        // highest priority and the newest job in it. List.sort is not stable,
+        // hence the sequence number.
+        final byPriority = aPriority.compareTo(bPriority);
+        return byPriority != 0 ? byPriority : a.seq.compareTo(b.seq);
       });
     }
 
@@ -577,6 +610,10 @@ class _DecodeJob {
   final Completer<dynamic> completer;
   final Object? cancelToken;
   final String? action;
+
+  /// Order of submission, for newest first within a priority.
+  final int seq = _nextSeq++;
+  static int _nextSeq = 0;
 
   _DecodeJob({
     required this.params,

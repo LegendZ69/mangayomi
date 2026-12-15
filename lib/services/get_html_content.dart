@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
 import 'package:html/parser.dart';
 import 'package:mangayomi/eval/lib.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/services/local_folders.dart';
+import 'package:mangayomi/services/source_not_installed.dart';
 import 'package:mangayomi/providers/browse_state_provider.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/utils/utils.dart';
@@ -93,14 +96,10 @@ Future<(String, EpubNovel?)> getHtmlContent(
         // Downloaded: render straight from disk, so it works fully offline with
         // no extension service or network. The file holds the raw getHtmlContent
         // output (quote-wrapped, like the network path); routing it back through
-        // cleanHtmlContent renders a blank page, so strip the outer quotes and
-        // hand it to _buildHtml directly.
+        // cleanHtmlContent renders a blank page, so it is decoded here the
+        // same way as the network path's.
         final raw = await localFile.readAsString();
-        final stripped =
-            raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
-            ? raw.substring(1, raw.length - 1)
-            : raw;
-        result = (_buildHtml(stripped), null);
+        result = (chapterHtmlFromWire(raw), null);
       } else {
         // Not downloaded: fetch from the source (needs network).
         final source = getSource(
@@ -109,20 +108,19 @@ Future<(String, EpubNovel?)> getHtmlContent(
           chapter.manga.value!.sourceId,
           installedOnly: true,
         );
+        if (source == null) {
+          throw SourceNotInstalledException(chapter.manga.value!.source!);
+        }
         final proxyServer = ref.read(androidProxyServerStateProvider);
         final html = await withExtensionService(
-          source!,
+          source,
           proxyServer,
           (service) async => await service.getHtmlContent(
             chapter.manga.value!.name!,
             chapter.url!,
           ),
         );
-        final stripped =
-            html.length >= 2 && html.startsWith('"') && html.endsWith('"')
-            ? html.substring(1, html.length - 1)
-            : html;
-        result = (_buildHtml(stripped), null);
+        result = (chapterHtmlFromWire(html), null);
       }
     }
 
@@ -134,15 +132,41 @@ Future<(String, EpubNovel?)> getHtmlContent(
   }
 }
 
-String _buildHtml(String input) {
-  // Decode basic escapes
-  String cleaned = input
-      .replaceAll("\\n", "")
-      .replaceAll("\\t", "")
-      .replaceAll("\\\"", "\"")
-      .replaceAll("\\'", "'")
-      .replaceAll("\\&quot;", "\"")
-      .replaceAll("&quot;", "\"");
+/// The reader's HTML for a chapter as an extension service returned it, or
+/// as the downloader saved it.
+///
+/// The JavaScript and LNReader runtimes hand the chapter over as a JSON
+/// string literal, so it is decoded as one. Patching the escapes with string
+/// replaces instead dropped every line break (gluing together the two words
+/// a site had wrapped a line between), left "\r" and "\uXXXX" in the text
+/// and mistook an escaped backslash before an "n" for a line break. Anything
+/// that is not such a literal (a Dart extension's plain HTML) keeps the old
+/// handling.
+@visibleForTesting
+String chapterHtmlFromWire(String raw) {
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is String) return _buildHtml(decoded, escaped: false);
+    } catch (_) {
+      // Quoted, but not JSON: handled as before, below.
+    }
+    return _buildHtml(raw.substring(1, raw.length - 1));
+  }
+  return _buildHtml(raw);
+}
+
+String _buildHtml(String input, {bool escaped = true}) {
+  String cleaned = input;
+  if (escaped) {
+    // Decode basic escapes
+    cleaned = cleaned
+        .replaceAll("\\n", "")
+        .replaceAll("\\t", "")
+        .replaceAll("\\\"", "\"")
+        .replaceAll("\\'", "'");
+  }
+  cleaned = cleaned.replaceAll("\\&quot;", "\"").replaceAll("&quot;", "\"");
 
   // Parse HTML to clean it
   final document = parse(cleaned);
@@ -191,13 +215,12 @@ String _decodeHtmlEntities(String html) {
     return charCode != null ? String.fromCharCode(charCode) : match.group(0)!;
   });
 
-  // Decode common named HTML entities
+  // Decode common named HTML entities. Not &amp;, &lt;, &gt; and &quot;:
+  // the serialiser writes those for a literal character in the text or in
+  // an attribute, and the reader parses this again, so decoding them made
+  // "<Skill: Fireball>" a tag and its text vanish.
   final entities = {
-    '&amp;': '&',
-    '&lt;': '<',
-    '&gt;': '>',
     '&nbsp;': ' ',
-    '&quot;': '"',
     '&apos;': "'",
     '&ldquo;': '"',
     '&rdquo;': '"',

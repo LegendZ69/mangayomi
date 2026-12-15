@@ -411,9 +411,11 @@ class _ChapterListTileState extends State<ChapterListTile> {
                       : context.l10n.bookmark,
                   onPressed: () {
                     setState(() => isBookmarked = !isBookmarked);
-                    chapterRepository.save(
-                      chapter..isBookmarked = isBookmarked,
-                    );
+                    chapter.isBookmarked = isBookmarked;
+                    // On the stored row: this list's copy was loaded when
+                    // the reader opened, and written whole it would put
+                    // back the progress it had then.
+                    chapterRepository.setBookmarked(chapter.id!, isBookmarked);
                   },
                   icon: Icon(
                     Symbols.bookmark_rounded,

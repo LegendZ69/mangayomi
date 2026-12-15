@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/main_view/nav_groups.dart';
+import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/blend_level_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/flex_scheme_color_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/floating_navigation_bar_state_provider.dart';
@@ -27,6 +29,14 @@ void invalidateCommonRestoreState(Ref ref) {
   ref.invalidate(l10nLocaleStateProvider);
   ref.invalidate(navigationOrderStateProvider);
   ref.invalidate(hideItemsStateProvider);
+  // Read once from Settings and kept: without these the bar kept the layout
+  // it had before the restore until the app was restarted.
+  ref.invalidate(navGroupingProvider);
+  ref.invalidate(mergeLibraryNavMobileStateProvider);
+  ref.invalidate(animeOnlyTvModeProvider);
+  ref.invalidate(tvPlayerStyleProvider);
+  ref.invalidate(tvHomeStyleProvider);
+  ref.invalidate(tvHomeGenreRowsProvider);
   ref.invalidate(extensionsRepoStateProvider(ItemType.manga));
   ref.invalidate(extensionsRepoStateProvider(ItemType.anime));
   ref.invalidate(extensionsRepoStateProvider(ItemType.novel));

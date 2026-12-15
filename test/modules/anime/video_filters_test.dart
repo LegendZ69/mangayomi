@@ -22,6 +22,26 @@ void main() {
     });
   });
 
+  group('decoder filters', () {
+    Map<String, String> options({bool deband = false, bool yuv = false}) =>
+        decoderVideoFilterOptions(cpuDebanding: deband, yuv420p: yuv);
+
+    test('none is no "vf" option', () {
+      expect(options(), isEmpty);
+    });
+
+    test('each alone is its own filter', () {
+      expect(options(deband: true), {'vf': 'gradfun=radius=12'});
+      expect(options(yuv: true), {'vf': 'format=yuv420p'});
+    });
+
+    test('both are one chain, neither replacing the other', () {
+      expect(options(deband: true, yuv: true), {
+        'vf': 'gradfun=radius=12,format=yuv420p',
+      });
+    });
+  });
+
   group('software output', () {
     Map<VideoFilter, int> set(VideoFilter filter, int value) => {
       ...videoFiltersFrom(null),

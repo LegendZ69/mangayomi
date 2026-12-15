@@ -52,6 +52,27 @@ ExtensionOffer? chooseUpdate(
   return _newest(fromOrigin.isNotEmpty ? fromOrigin : newer);
 }
 
+/// Picks the listing to reinstall for a corrupted installed extension whose
+/// stored code cannot run (for example an HTML error page saved before
+/// download validation was added), matching its own repository at any version
+/// before considering another repository.
+ExtensionOffer? chooseRepairOffer(
+  Source installed,
+  Iterable<ExtensionOffer> offers,
+) {
+  final usable = [
+    for (final offer in offers)
+      if ((offer.listing.sourceCodeUrl ?? '').isNotEmpty) offer,
+  ];
+  if (usable.isEmpty) return null;
+  final origin = installed.repo;
+  final fromOrigin = [
+    for (final offer in usable)
+      if (isSameRepo(offer.repo, origin)) offer,
+  ];
+  return _newest(fromOrigin.isNotEmpty ? fromOrigin : usable);
+}
+
 ExtensionOffer _newest(List<ExtensionOffer> offers) => offers.reduce(
   (a, b) =>
       compareVersions(a.listing.version ?? '', b.listing.version ?? '') < 0

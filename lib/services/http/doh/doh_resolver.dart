@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:mangayomi/services/http/custom_dns_resolver.dart';
 import 'package:mangayomi/services/http/doh/doh_providers.dart';
 
 /// Cache entry with dynamic TTL
@@ -48,34 +50,90 @@ class DoHResolver {
 
   static const Duration _requestTimeout = Duration(seconds: 5);
 
+  /// How long an answer without addresses, or the system resolver's answer
+  /// after the provider failed, is kept: without it every new connection to
+  /// a dead name would ask again.
+  static const int _shortTtl = 30;
+
+  /// Lookups under way, so a screen full of images from one host asks once.
+  static final Map<String, Future<List<String>>> _pending = {};
+
+  /// Asks [provider] for the [recordType] records of a host; replaced in
+  /// tests.
+  @visibleForTesting
+  static Future<List<String>> Function(
+    String host,
+    DoHProvider provider,
+    String recordType,
+  )
+  providerQuery = _queryDoHViaHostname;
+
+  /// The system resolver, asked when the provider gives no usable reply;
+  /// replaced in tests.
+  @visibleForTesting
+  static Future<List<InternetAddress>> Function(String host) systemLookup =
+      InternetAddress.lookup;
+
+  @visibleForTesting
+  static void reset() {
+    _cache.clear();
+    _pending.clear();
+    _providerStats.clear();
+    _requestHistory.clear();
+  }
+
   /// Resolve hostname using specified DoH provider with A and AAAA records
   /// Uses bootstrap IPs to avoid circular DNS resolution
   static Future<List<String>> resolve(
     String host, {
     DoHProvider? provider,
     bool ipv6 = true,
-  }) async {
+  }) {
     // Use default (Cloudflare) if not specified
     provider ??= DoHProviders.cloudflare;
+
+    if (InternetAddress.tryParse(host) != null) return Future.value([host]);
+    // "localhost" is this machine whatever a DNS server says (RFC 6761). A
+    // public resolver knows no such name, which would cut the app off from
+    // an extension server or a proxy running on this machine.
+    if (host == 'localhost' || host.endsWith('.localhost')) {
+      return Future.value(const ['127.0.0.1', '::1']);
+    }
 
     // Validate bootstrap IPs
     if (provider.bootstrapIPs.isEmpty) {
       _log('Provider ${provider.name} has no bootstrap IPs', isError: true);
-      return [];
+      return Future.value(const []);
     }
 
-    // Rate limiting check
-    if (!_checkRateLimit(host)) {
-      _log('Rate limit exceeded for $host', isError: true);
-      return [];
-    }
-
-    // Check cache first (cache key includes both host and provider)
+    // Check cache first (cache key includes both host and provider). Before
+    // the rate limit: every new connection asks again, and a grid of covers
+    // from one host refused its cached answer past the tenth.
     final cacheKey = '$host:${provider.id}';
     final cached = _cache[cacheKey];
     if (cached != null && !cached.isExpired) {
       _log('Cache hit for $host on ${provider.name}');
-      return cached.ips;
+      return Future.value(cached.ips);
+    }
+
+    return _pending[cacheKey] ??= _lookUp(host, provider, cacheKey, ipv6: ipv6)
+        .whenComplete(() {
+          // A block, not an arrow: remove() returns this very future, and
+          // whenComplete would wait for it before completing it.
+          _pending.remove(cacheKey);
+        });
+  }
+
+  static Future<List<String>> _lookUp(
+    String host,
+    DoHProvider provider,
+    String cacheKey, {
+    required bool ipv6,
+  }) async {
+    // Rate limiting check
+    if (!_checkRateLimit(host)) {
+      _log('Rate limit exceeded for $host', isError: true);
+      return [];
     }
 
     try {
@@ -83,31 +141,51 @@ class DoHResolver {
       var ips = await _resolveFromProvider(host, provider);
 
       // If no IPv4, try IPv6
-      if (ips.isEmpty && ipv6) {
+      if (ips != null && ips.isEmpty && ipv6) {
         _log('No IPv4 for $host, trying IPv6');
         ips = await _resolveFromProvider(host, provider, recordType: 'AAAA');
       }
 
-      if (ips.isNotEmpty) {
-        _getProviderStats(provider.id).successCount++;
-        // Cache with dynamic TTL (default 5 min)
-        _cache[cacheKey] = _CacheEntry(ips, DateTime.now(), ttl: 300);
+      if (ips != null) {
+        if (ips.isNotEmpty) {
+          _getProviderStats(provider.id).successCount++;
+          // Cache with dynamic TTL (default 5 min)
+          _cache[cacheKey] = _CacheEntry(ips, DateTime.now(), ttl: 300);
+        } else {
+          // No address is an answer too (an unknown or blocked name). Asking
+          // every other preset resolver, as this did, sent the name to
+          // providers the user did not pick, on every new connection.
+          _cache[cacheKey] = _CacheEntry(ips, DateTime.now(), ttl: _shortTtl);
+        }
         return ips;
       }
-
-      // If primary provider fails, try fallback
-      _log('Resolution failed with ${provider.name}, trying fallback');
-      return await _resolveWithFallback(host, provider, ipv6: ipv6);
     } catch (e) {
       _getProviderStats(provider.id).failureCount++;
       _getProviderStats(provider.id).lastFailure = DateTime.now();
       _log('Error resolving $host: $e', isError: true);
+    }
+
+    // The provider could not be asked (unreachable, circuit open): the
+    // system resolver answers, as it would without DoH, rather than every
+    // other provider in the list.
+    _log('Resolution failed with ${provider.name}, using system resolver');
+    try {
+      final ips = [
+        for (final address in await systemLookup(host)) address.address,
+      ];
+      if (ips.isNotEmpty) {
+        _cache[cacheKey] = _CacheEntry(ips, DateTime.now(), ttl: _shortTtl);
+      }
+      return ips;
+    } catch (e) {
+      _log('System resolver failed for $host: $e', isError: true);
       return [];
     }
   }
 
-  /// Resolve using specific provider via hostname
-  static Future<List<String>> _resolveFromProvider(
+  /// Resolve using specific provider via hostname; null when the provider
+  /// gave no answer at all (an error, or its circuit is open).
+  static Future<List<String>?> _resolveFromProvider(
     String host,
     DoHProvider provider, {
     String recordType = 'A',
@@ -116,20 +194,21 @@ class DoHResolver {
     final stats = _getProviderStats(provider.id);
     if (!stats.shouldRetry()) {
       _log('Provider ${provider.name} circuit breaker is open', isError: true);
-      return [];
+      return null;
     }
 
     try {
-      final directResult = await _queryDoHViaHostname(
-        host,
-        provider,
-        recordType,
-      );
+      final directResult = await providerQuery(host, provider, recordType);
       if (directResult.isNotEmpty) {
         _log('Resolved $host via ${provider.name} (hostname mode)');
         stats.successCount++;
-        return directResult;
       }
+      // It answers again: a failure a while ago no longer counts, or the
+      // next single one would open the circuit at once.
+      stats
+        ..failureCount = 0
+        ..isCircuitOpen = false;
+      return directResult;
     } catch (e) {
       _log('Hostname mode failed for ${provider.name}: $e');
       stats.failureCount++;
@@ -140,7 +219,7 @@ class DoHResolver {
       }
     }
 
-    return [];
+    return null;
   }
 
   /// Long-lived clients per provider so DoH lookups reuse connections instead
@@ -154,6 +233,11 @@ class DoHResolver {
       );
 
   /// Query DoH by provider hostname (relies on platform DNS for provider host)
+  ///
+  /// In the RFC 8484 wire format, the one every DoH server speaks. The JSON
+  /// queries this sent are Cloudflare's and Google's own dialect: Mullvad,
+  /// Quad9 and most other presets refused them, so every lookup went to the
+  /// system resolver, the one DoH was chosen to avoid.
   static Future<List<String>> _queryDoHViaHostname(
     String targetHost,
     DoHProvider provider,
@@ -161,6 +245,12 @@ class DoHResolver {
   ) async {
     final uri = Uri.parse(provider.url);
     final client = _hostnameClientFor(provider);
+    // ID 0, as RFC 8484 asks, so caches along the way can share answers.
+    final query = buildDnsQuery(
+      targetHost,
+      type: recordType == 'AAAA' ? 28 : 1,
+      id: 0,
+    );
 
     final request = await client.getUrl(
       Uri(
@@ -168,108 +258,35 @@ class DoHResolver {
         host: uri.host,
         port: uri.port,
         path: uri.path,
-        query: 'name=$targetHost&type=$recordType',
+        query: 'dns=${base64Url.encode(query).replaceAll('=', '')}',
       ),
     );
 
-    request.headers.set('Accept', 'application/dns-json');
+    request.headers.set('Accept', 'application/dns-message');
     request.headers.set('User-Agent', 'Mangayomi/1.0');
 
     final response = await request.close().timeout(_requestTimeout);
 
     if (response.statusCode == 200) {
-      final body = await utf8.decodeStream(response);
-      return _parseDoHResponse(body);
-    }
-
-    _log('HTTP ${response.statusCode} from hostname (${provider.name})');
-    return [];
-  }
-
-  /// Fallback resolution with other providers
-  static Future<List<String>> _resolveWithFallback(
-    String host,
-    DoHProvider primary, {
-    bool ipv6 = true,
-  }) async {
-    // Try other providers in order
-    for (final provider in DoHProviders.all) {
-      if (provider.id == primary.id) continue;
-
-      // Skip providers with open circuit
-      final stats = _getProviderStats(provider.id);
-      if (!stats.shouldRetry()) {
-        _log('Skipping ${provider.name} (circuit open)');
-        continue;
+      final body = await response
+          .fold(BytesBuilder(copy: false), (bytes, chunk) => bytes..add(chunk))
+          .timeout(_requestTimeout);
+      final answer = parseDnsResponse(body.takeBytes(), id: 0);
+      if (answer == null) {
+        throw const FormatException('Not the answer to the DNS query');
       }
-
-      try {
-        var ips = await _resolveFromProvider(host, provider);
-
-        if (ips.isEmpty && ipv6) {
-          ips = await _resolveFromProvider(host, provider, recordType: 'AAAA');
-        }
-
-        if (ips.isNotEmpty) {
-          stats.successCount++;
-          final cacheKey = '$host:${provider.id}';
-          _cache[cacheKey] = _CacheEntry(ips, DateTime.now(), ttl: 300);
-          _log('Fallback success with ${provider.name}');
-          return ips;
-        }
-      } catch (e) {
-        _log('Fallback failed with ${provider.name}: $e');
-        continue;
-      }
+      _log(
+        'Parsed ${answer.addresses.length} record(s) with TTL ${answer.ttl}',
+      );
+      return answer.addresses;
     }
 
-    _log('All providers exhausted for $host', isError: true);
-    return [];
-  }
-
-  /// Parse DoH JSON response (RFC 8484 format) and extract TTL
-  static List<String> _parseDoHResponse(String jsonBody) {
-    try {
-      final json = jsonDecode(jsonBody) as Map<String, dynamic>;
-      final answers = json['Answer'] as List?;
-
-      if (answers != null && answers.isNotEmpty) {
-        final ips = answers
-            .map((answer) {
-              if (answer is Map && answer.containsKey('data')) {
-                return answer['data'] as String;
-              }
-              return null;
-            })
-            .whereType<String>()
-            .where(_isValidIp)
-            .toList();
-
-        if (ips.isNotEmpty) {
-          // Extract TTL from first answer if available
-          final ttl = (answers.first is Map && answers.first.containsKey('TTL'))
-              ? (answers.first['TTL'] as int?) ?? 300
-              : 300;
-          _log('Parsed ${ips.length} record(s) with TTL $ttl');
-        }
-
-        return ips;
-      }
-    } catch (e) {
-      _log('Failed to parse DoH response: $e', isError: true);
-    }
-
-    return [];
-  }
-
-  /// Check if IP address is valid (IPv4 or IPv6)
-  static bool _isValidIp(String ip) {
-    try {
-      InternetAddress(ip);
-      return true;
-    } catch (e) {
-      return false;
-    }
+    // An error status is no answer about the host: thrown, so it counts as
+    // the provider failing instead of as a name with no address.
+    throw HttpException(
+      'HTTP ${response.statusCode} from hostname (${provider.name})',
+      uri: uri,
+    );
   }
 
   /// Rate limiting: check if request is allowed

@@ -59,6 +59,65 @@ impl Write for SharedBufferWriter {
     }
 }
 
+/// Reads one member, decoding the members before it into a sink and stopping
+/// at the first one after it. `ArchiveReader::read_member` decodes every
+/// member of a non-solid archive into memory at once, which for a cover
+/// costs as much as extracting the whole book.
+fn read_member_streaming(
+    archive: &rars::Archive,
+    name: &[u8],
+) -> Result<Option<Vec<u8>>, rars::error::Error> {
+    let found: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let found_clone = Arc::clone(&found);
+    let result = archive.extract_to(None, move |meta| {
+        let mut slot = found_clone
+            .lock()
+            .map_err(|_| rars::error::Error::Cancelled)?;
+        if slot.is_some() {
+            // The member is complete once the next one is opened.
+            return Err(rars::error::Error::Cancelled);
+        }
+        if meta.is_directory || meta.name != name {
+            return Ok(Box::new(std::io::sink()) as Box<dyn Write>);
+        }
+        *slot = Some(Vec::new());
+        Ok(Box::new(SlotWriter {
+            slot: Arc::clone(&found_clone),
+        }) as Box<dyn Write>)
+    });
+    let taken = found
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    match result {
+        Ok(()) => Ok(taken),
+        // Our own early stop, once the member has been read in full.
+        Err(rars::error::Error::Cancelled) if taken.is_some() => Ok(taken),
+        Err(e) => Err(e),
+    }
+}
+
+struct SlotWriter {
+    slot: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl Write for SlotWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut slot = self.slot.lock().map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::Other,
+                format!("Mutex poison error: {}", e),
+            )
+        })?;
+        slot.get_or_insert_with(Vec::new).extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Extract metadata (including cover image) from a CBR/RAR file
 pub fn extract_rar_metadata(archive_path: String) -> Result<LocalRarMetadata, String> {
     let path = Path::new(&archive_path);
@@ -101,8 +160,7 @@ pub fn extract_rar_metadata(archive_path: String) -> Result<LocalRarMetadata, St
         .find(|(_, name, _)| name.to_lowercase().contains("cover"))
         .unwrap_or(&image_entries[0]);
 
-    let cover_bytes = archive
-        .read_member(&target.2, None)
+    let cover_bytes = read_member_streaming(&archive, &target.2)
         .map_err(|e| format!("Failed to extract cover image {}: {}", target.1, e))?
         .ok_or_else(|| format!("Cover image member {} not found in archive", target.1))?;
 
@@ -203,6 +261,47 @@ mod tests {
         assert!(!is_image_file("metadata.xml"));
         assert!(!is_image_file("comicinfo.json"));
         assert!(!is_image_file("style.css"));
+    }
+
+    fn temp_cbr(test: &str, members: &[(&str, &[u8])]) -> std::path::PathBuf {
+        let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50).store(true);
+        for (name, data) in members {
+            builder
+                .add_bytes(name.as_bytes().to_vec(), data.to_vec(), None, None)
+                .unwrap();
+        }
+        let path =
+            std::env::temp_dir().join(format!("mangayomi_rar_{}_{}.cbr", test, std::process::id()));
+        std::fs::write(&path, builder.to_bytes().unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn metadata_reads_the_cover_without_decoding_later_pages() {
+        let cover: &[u8] = b"COVER-BYTES-0123456789";
+        let page: &[u8] = b"PAGE-TWO-MARKER-abcdefghij";
+        let path = temp_cbr("cover", &[("cover.jpg", cover), ("page02.jpg", page)]);
+        // Break the stored page so decoding it fails its checksum: only an
+        // extraction that stops after the cover still succeeds.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(page.len()).position(|w| w == page).unwrap();
+        bytes[at] ^= 0xFF;
+        std::fs::write(&path, &bytes).unwrap();
+
+        let result = extract_rar_metadata(path.to_string_lossy().to_string());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result.unwrap().cover_image, cover);
+    }
+
+    #[test]
+    fn metadata_reads_a_cover_that_is_the_last_member() {
+        let path = temp_cbr(
+            "last",
+            &[("a01.jpg", b"first page"), ("z_cover.png", b"the cover")],
+        );
+        let result = extract_rar_metadata(path.to_string_lossy().to_string());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(result.unwrap().cover_image, b"the cover");
     }
 
     #[test]

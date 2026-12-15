@@ -1,7 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/detail_header_action.dart';
+import 'package:mangayomi/modules/manga/detail/library_category_label.dart';
+import 'package:mangayomi/modules/library/utils/library_membership.dart';
+import 'package:mangayomi/modules/more/categories/providers/isar_providers.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/eval/model/m_manga.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/mass_migration/services/mass_migration_service.dart';
@@ -12,6 +16,7 @@ import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/services/get_detail.dart';
 import 'package:mangayomi/utils/constant.dart';
+import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/modules/manga/detail/manga_detail_view.dart';
 
 enum _DuplicateLibraryAction { addAnyway, migrate }
@@ -125,26 +130,42 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
     Manga oldManga,
     Manga newManga,
   ) async {
-    if (newManga.sourceId == null || newManga.link == null) return;
-    final destinationSource = sourceRepository.getById(newManga.sourceId!);
-    if (destinationSource == null) return;
+    // The dialog is closed by now: without a word here the choice looked
+    // like it did nothing.
+    final destinationSource = newManga.sourceId == null || newManga.link == null
+        ? null
+        : sourceRepository.getById(newManga.sourceId!);
+    if (destinationSource == null) {
+      botToast(l10nLocalizations(context)!.source_not_added);
+      return;
+    }
 
     final selectedManga = MManga(
       name: newManga.name,
       link: newManga.link,
       imageUrl: newManga.imageUrl,
     );
-    final preview = await ref.read(
-      getDetailProvider(url: newManga.link!, source: destinationSource).future,
-    );
-    await migrateLibraryItem(
-      ref: ref,
-      oldManga: oldManga,
-      selectedManga: selectedManga,
-      preview: preview,
-      destinationSource: destinationSource,
-    );
-    await mangaRepository.deleteLibrarySourceGroup([newManga]);
+    try {
+      final preview = await ref.read(
+        getDetailProvider(
+          url: newManga.link!,
+          source: destinationSource,
+        ).future,
+      );
+      await migrateLibraryItem(
+        ref: ref,
+        oldManga: oldManga,
+        selectedManga: selectedManga,
+        preview: preview,
+        destinationSource: destinationSource,
+      );
+      await mangaRepository.deleteLibrarySourceGroup([newManga]);
+    } catch (e, stack) {
+      // Offline, a challenge, a rate limit: the fetch fails before the old
+      // entry is rewritten.
+      toastError(e, stack: stack, source: 'migrate duplicate');
+      return;
+    }
     if (context.mounted) Navigator.pop(context);
   }
 
@@ -169,6 +190,20 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
   Widget build(BuildContext context) {
     final l10n = l10nLocalizations(context)!;
     bool? isLocalArchive = widget.manga.isLocalArchive ?? false;
+    // The page rebuilds when the series changes; this follows a renamed or
+    // reordered category.
+    final categoryNames = libraryCategoryNames(
+      widget.manga.categories,
+      ref
+              .watch(
+                getMangaCategorieStreamProvider(
+                  itemType: widget.manga.itemType,
+                ),
+              )
+              .asData
+              ?.value ??
+          const [],
+    );
     return Scaffold(
       body: MangaDetailView(
         titleDescription: Builder(
@@ -192,7 +227,9 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
                         color: tokens.color.fgMuted,
                       ),
                       Text(
-                        (widget.manga.author?.isEmpty ?? false)
+                        // Null until the source fills it in (a Kotatsu
+                        // restore, a title added from a tracker).
+                        (widget.manga.author?.isEmpty ?? true)
                             ? l10n.unknown
                             : widget.manga.author!,
                         style: tokens.text.row.copyWith(color: tokens.color.fg),
@@ -233,14 +270,21 @@ class _MangaDetailsViewState extends ConsumerState<MangaDetailsView> {
         action: widget.manga.favorite!
             ? DetailHeaderAction(
                 icon: Symbols.favorite_rounded,
-                label: l10n.in_library,
-                active: true,
-                onPressed: () async {
-                  final model = widget.manga;
-                  model.favorite = false;
-                  model.dateAdded = 0;
-                  await mangaRepository.save(model);
+                // Where it is filed, rather than "In library" for every
+                // series; both, with the whole list, on hover and to a
+                // screen reader.
+                label: switch (categoryNames) {
+                  [] => l10n.in_library,
+                  [final only] => only,
+                  [final first, ...] => l10n.category_and_more(
+                    first,
+                    categoryNames.length - 1,
+                  ),
                 },
+                tooltip: libraryCategoryTooltip(l10n.in_library, categoryNames),
+                active: true,
+                onPressed: () =>
+                    setInLibraryWithUndo(widget.manga, inLibrary: false),
                 // As in Mihon: a tap takes it out, a long press keeps it and
                 // changes its categories.
                 onLongPress: () => showCategorySelectionDialog(

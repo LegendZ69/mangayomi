@@ -21,6 +21,7 @@ import 'package:mangayomi/services/http/rhttp/rhttp.dart' as rhttp;
 import 'package:mangayomi/services/http/doh/doh_resolver.dart';
 import 'package:mangayomi/services/http/doh/doh_providers.dart';
 import 'package:mangayomi/services/http/doh/doh_custom_store.dart';
+import 'package:mangayomi/services/http/custom_dns_resolver.dart';
 import 'package:mangayomi/services/http/cf_proxy_store.dart';
 import 'package:mangayomi/services/remote_webview/remote_webview_host.dart';
 import 'package:mangayomi/utils/localized_message.dart';
@@ -33,10 +34,81 @@ String? customDns;
 class MClient {
   MClient();
   static final defaultClient = IOClient(HttpClient());
-  static final Map<rhttp.ClientSettings, Client> rhttpPool = {};
+  // Keyed by [rhttpPoolKey], not by the settings object: ClientSettings has
+  // no operator ==, and a fresh one is built on every call below, so a map
+  // keyed by it never found its entry and kept one native client per call.
+  static final Map<Object, Client> rhttpPool = {};
+
+  /// Builds the native client for a pool entry; replaced in tests, where the
+  /// Rust library is not loaded.
+  @visibleForTesting
+  static Client Function(rhttp.ClientSettings settings) rhttpClientFactory =
+      _createRhttpClient;
+
+  static Client _createRhttpClient(rhttp.ClientSettings settings) =>
+      rhttp.RhttpCompatibleClient.createSync(settings: settings);
+
+  // One DnsSettings per DNS mode. Its resolver closure can only be compared
+  // by identity, so building a new one per [init] would give every call a
+  // pool entry of its own again.
+  static final Map<String, DnsSettings> _dnsSettingsByMode = {};
+
+  /// The value [settings] is pooled under: equal for two settings that
+  /// configure the native client the same way.
+  @visibleForTesting
+  static Object rhttpPoolKey(rhttp.ClientSettings settings) {
+    final timeouts = settings.timeoutSettings;
+    final tls = settings.tlsSettings;
+    return (
+      settings.baseUrl,
+      settings.timeout,
+      settings.throwOnStatusCode,
+      timeouts == null
+          ? null
+          : (
+              timeouts.timeout,
+              timeouts.connectTimeout,
+              timeouts.keepAliveTimeout,
+              timeouts.keepAlivePing,
+            ),
+      switch (settings.proxySettings) {
+        null => null,
+        NoProxy() => 'none',
+        StaticProxy proxy => '${proxy.condition.name} ${proxy.url}',
+        CustomProxyList list =>
+          list.proxies
+              .map(
+                (proxy) => switch (proxy) {
+                  StaticProxy p => '${p.condition.name} ${p.url}',
+                },
+              )
+              .join('\n'),
+      },
+      switch (settings.redirectSettings) {
+        null => null,
+        NoRedirectSetting() => -1,
+        LimitedRedirects redirects => redirects.maxRedirects,
+      },
+      tls == null
+          ? null
+          : (
+              tls.trustRootCertificates,
+              tls.trustedRootCertificates.join('\n'),
+              tls.verifyCertificates,
+              tls.clientCertificate?.certificate,
+              tls.clientCertificate?.privateKey,
+              tls.minTlsVersion,
+              tls.maxTlsVersion,
+            ),
+      // By identity: see [_dnsSettingsByMode].
+      settings.dnsSettings,
+    );
+  }
+
   static Client httpClient({
     Map<String, dynamic>? reqcopyWith,
     rhttp.ClientSettings? settings,
+    DnsSettings? dnsSettings,
   }) {
     if (!(reqcopyWith?["useDartHttpClient"] ?? false)) {
       try {
@@ -54,11 +126,25 @@ class MClient {
                 : null,
           ),
           tlsSettings: rhttp.TlsSettings(
-            verifyCertificates: reqcopyWith?["verifyCertificates"] ?? false,
+            // Checked whenever DoH or a custom DNS server is on, unless the
+            // extension says otherwise. Those clients always checked them
+            // (they were built without these defaults), and resolving names
+            // privately while accepting any certificate would undo the
+            // point of the setting.
+            verifyCertificates:
+                reqcopyWith?["verifyCertificates"] ?? (dnsSettings != null),
           ),
         );
-        return rhttpPool.putIfAbsent(settings, () {
-          return rhttp.RhttpCompatibleClient.createSync(settings: settings);
+        // Applied on top of whichever settings apply, the caller's or the
+        // defaults above: a bare ClientSettings(dnsSettings: ...) dropped the
+        // defaults and the extension's options whenever DoH or a custom DNS
+        // server was on (status codes thrown, timeout and noProxy ignored).
+        if (dnsSettings != null) {
+          settings = settings.copyWith(dnsSettings: dnsSettings);
+        }
+        final pooledSettings = settings;
+        return rhttpPool.putIfAbsent(rhttpPoolKey(pooledSettings), () {
+          return _PooledClient(rhttpClientFactory(pooledSettings));
         });
       } catch (_) {}
     }
@@ -87,23 +173,35 @@ class MClient {
                 : null)
           : DoHProviders.byId[doHProviderId];
       if (provider != null) {
-        dnsSettings = DnsSettings.dynamic(
-          resolver: (host) => DoHResolver.resolve(host, provider: provider),
+        dnsSettings = _dnsSettingsByMode.putIfAbsent(
+          'doh ${provider.id} ${provider.url}',
+          () => DnsSettings.dynamic(
+            resolver: (host) => DoHResolver.resolve(host, provider: provider),
+          ),
         );
       }
-    } else if (customDns != null && customDns!.trim().isNotEmpty) {
-      // Fallback to custom static DNS
-      dnsSettings = DnsSettings.dynamic(resolver: (host) async => [customDns!]);
+    } else {
+      // The custom DNS setting names a DNS server, so hosts are looked up
+      // through it. Returning the server's own address as the answer, as
+      // this did, sent every request to the DNS server itself. A value that
+      // is not an address cannot be queried: the system resolver stays.
+      final server = InternetAddress.tryParse(customDns?.trim() ?? '');
+      if (server != null) {
+        dnsSettings = _dnsSettingsByMode.putIfAbsent(
+          'custom ${server.address}',
+          () => DnsSettings.dynamic(
+            resolver: (host) => CustomDnsResolver.resolve(host, server: server),
+          ),
+        );
+      }
     }
 
-    // Apply DNS settings if configured
-    final clientSettings = dnsSettings != null
-        ? settings?.copyWith(dnsSettings: dnsSettings) ??
-              ClientSettings(dnsSettings: dnsSettings)
-        : settings;
-
     return InterceptedClient.build(
-      client: httpClient(settings: clientSettings, reqcopyWith: reqcopyWith),
+      client: httpClient(
+        settings: settings,
+        reqcopyWith: reqcopyWith,
+        dnsSettings: dnsSettings,
+      ),
       retryPolicy: ResolveCloudFlareChallenge(showCloudFlareError),
       interceptors: [
         MCookieManager(reqcopyWith, useDefaultUserAgent: useDefaultUserAgent),
@@ -119,8 +217,10 @@ class MClient {
   // "www.example.com") never got attached to requests against the bare
   // domain "example.com" a source actually scrapes, leaving Cloudflare
   // looking "unresolved" even right after a successful manual bypass.
+  // Nothing looser than the dot boundary: a substring match hands the
+  // cookies saved for "x.com" to "dropbox.com" and "x.com.evil.example".
   static bool _hostsMatch(String a, String b) {
-    return a == b || a.endsWith('.$b') || b.endsWith('.$a') || a.contains(b);
+    return a == b || a.endsWith('.$b') || b.endsWith('.$a');
   }
 
   static Map<String, String> getCookiesPref(
@@ -185,14 +285,18 @@ class MClient {
     if (cookies.isNotEmpty) {
       final host = Uri.parse(url).host;
       final newCookie = cookies.join("; ");
-      final existingCookies = settingsRepository.current.cookiesList ?? [];
-      final filteredCookies = removeCookiesForHost(existingCookies, host);
-      filteredCookies.add(
-        MCookie()
-          ..host = host
-          ..cookie = newCookie,
-      );
-      await settingsRepository.update((s) => s.cookiesList = filteredCookies);
+      // Built from the row the queued write sees, not from a snapshot taken
+      // before it: two saves in flight at once (a Cloudflare resolve and a
+      // webview login, or the Quark/UC extractor's two calls) each wrote
+      // back their own snapshot, and the later one dropped the other's host.
+      await settingsRepository.update((s) {
+        s.cookiesList = removeCookiesForHost(s.cookiesList ?? [], host)
+          ..add(
+            MCookie()
+              ..host = host
+              ..cookie = newCookie,
+          );
+      });
     }
     ua = normalizeUserAgent(ua);
     if (ua.isNotEmpty) {
@@ -210,11 +314,28 @@ class MClient {
   }
 
   static Future<void> deleteAllCookies(String url) async {
-    final oldCookies = settingsRepository.current.cookiesList ?? [];
     final host = Uri.parse(url).host;
-    final newCookies = removeCookiesForHost(oldCookies, host);
-    await settingsRepository.update((s) => s.cookiesList = newCookies);
+    // Inside the queued write for the reason given in [setCookie].
+    await settingsRepository.update(
+      (s) => s.cookiesList = removeCookiesForHost(s.cookiesList ?? [], host),
+    );
   }
+}
+
+/// A pooled native client, shared by every caller that asked for the same
+/// settings. Closing it would dispose it and cancel the requests of all the
+/// others (extensions can call `close()` through the Dart bridge), so a
+/// caller's close() is ignored: the pool owns the client.
+class _PooledClient extends BaseClient {
+  _PooledClient(this._inner);
+
+  final Client _inner;
+
+  @override
+  Future<StreamedResponse> send(BaseRequest request) => _inner.send(request);
+
+  @override
+  void close() {}
 }
 
 class MCookieManager extends InterceptorContract {
@@ -301,9 +422,25 @@ void applyStoredRequestHeaders(
   required String? userAgent,
   required bool useDefaultUserAgent,
 }) {
-  if (cookieHeaders.isNotEmpty &&
-      request.headers[HttpHeaders.cookieHeader] == null) {
+  final own = request.headers[HttpHeaders.cookieHeader];
+  if (cookieHeaders.isNotEmpty && own == null) {
     request.headers.addAll(cookieHeaders);
+  } else if (cookieHeaders.isNotEmpty) {
+    // The extension's own cookies win, but the saved ones it does not name
+    // still go: skipping them all left out cf_clearance, so a source that
+    // sends a cookie of its own stayed behind Cloudflare once solved.
+    List<String> pairsOf(String? header) => [
+      for (final pair in (header ?? '').split(';'))
+        if (pair.trim().isNotEmpty) pair.trim(),
+    ];
+    String nameOf(String pair) => pair.split('=').first.trim();
+    final ownPairs = pairsOf(own);
+    final named = ownPairs.map(nameOf).toSet();
+    request.headers[HttpHeaders.cookieHeader] = [
+      ...ownPairs,
+      for (final pair in pairsOf(cookieHeaders[HttpHeaders.cookieHeader]))
+        if (!named.contains(nameOf(pair))) pair,
+    ].join('; ');
   }
   if (cookieHeaders.isNotEmpty || useDefaultUserAgent) {
     applyDefaultUserAgent(request, userAgent);
@@ -489,7 +626,10 @@ class ResolveCloudFlareChallenge extends RetryPolicy {
       return await http
           .post(
             Uri.parse('http://localhost:$cfPort/resolve_cf'),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
+            headers: {
+              HttpHeaders.contentTypeHeader: 'application/json',
+              ...webviewBridgeHeaders(),
+            },
             body: jsonEncode({'url': url}),
           )
           .then((res) {
@@ -554,8 +694,15 @@ Future<bool> solveWithCfProxy(String proxyUrl, String targetUrl) async {
 int cfPort = 0;
 
 /// Secret the extension server presents to drive WebViews over
-/// [RemoteWebViewHost.path]; regenerated every time the server starts.
+/// [RemoteWebViewHost.path], and the app's own callers present to the POST
+/// routes; regenerated every time the server starts.
 String webviewBridgeToken = '';
+
+/// What a request to the local webview server's POST routes must carry to be
+/// let in.
+Map<String, String> webviewBridgeHeaders() => {
+  RemoteWebViewHost.tokenHeader: webviewBridgeToken,
+};
 HttpServer? _cfServer;
 
 String _newWebviewBridgeToken() {
@@ -578,6 +725,22 @@ Future<void> webviewServer() async {
           unawaited(
             RemoteWebViewHost.accept(request, token: webviewBridgeToken),
           );
+        } else if (request.method == 'POST' &&
+            (request.uri.path == '/resolve_cf' ||
+                request.uri.path == '/evaluateJavascriptViaWebview') &&
+            !RemoteWebViewHost.isAuthorized(
+              request.headers,
+              webviewBridgeToken,
+            )) {
+          // Both routes load a URL of the caller's choosing in a WebView that
+          // shares the app's cookies, and the second runs the caller's
+          // scripts in it. Loopback alone keeps out neither a web page open
+          // in a browser on this machine nor another local process, so they
+          // get the WebSocket route's check: the token, and no Origin.
+          request.response
+            ..statusCode = HttpStatus.forbidden
+            ..write('Forbidden')
+            ..close();
         } else if (request.method == 'POST' &&
             request.uri.path == '/resolve_cf') {
           _handleResolveCf(request);
@@ -624,10 +787,28 @@ Future<void> stopwebviewServer() async {
   }
 }
 
+/// Whether [url] is a web page. The routes below load the caller's URL in a
+/// WebView: a file: URL would have it read a local file, which an extension
+/// has no other way to do, and the second route hands back what it holds.
+bool _isWebUrl(String url) {
+  final scheme = Uri.tryParse(url)?.scheme.toLowerCase();
+  return scheme == 'http' || scheme == 'https';
+}
+
+void _refuseNonWebUrl(HttpRequest request) {
+  request.response
+    ..statusCode = HttpStatus.badRequest
+    ..write(jsonEncode({'error': 'Only http and https URLs'}))
+    ..close();
+}
+
 Future<void> _handleResolveCf(HttpRequest request) async {
   int time = 0;
   bool timeOut = false;
   bool solved = false;
+  // Set once the clearance cookie has been saved (or saving it gave up), so
+  // the answer below does not let the retried request go out before it.
+  bool saved = false;
   try {
     final body = await utf8.decoder.bind(request).join();
     final data = jsonDecode(body) as Map<String, dynamic>;
@@ -640,6 +821,7 @@ Future<void> _handleResolveCf(HttpRequest request) async {
         ..close();
       return;
     }
+    if (!_isWebUrl(url)) return _refuseNonWebUrl(request);
 
     final webUri = flutter_inappwebview.WebUri(url);
 
@@ -682,12 +864,16 @@ Future<void> _handleResolveCf(HttpRequest request) async {
         });
 
         if (solved) {
-          final ua =
-              await controller.evaluateJavascript(
-                source: "navigator.userAgent",
-              ) ??
-              "";
-          await MClient.setCookie(url.toString(), ua, controller);
+          try {
+            final ua =
+                await controller.evaluateJavascript(
+                  source: "navigator.userAgent",
+                ) ??
+                "";
+            await MClient.setCookie(url.toString(), ua, controller);
+          } finally {
+            saved = true;
+          }
         }
       },
     );
@@ -696,7 +882,7 @@ Future<void> _handleResolveCf(HttpRequest request) async {
 
     await Future.doWhile(() async {
       timeOut = time == 15;
-      if (solved || timeOut) {
+      if ((solved && saved) || timeOut) {
         return false;
       }
       await Future.delayed(const Duration(seconds: 1));
@@ -724,6 +910,7 @@ Future<void> _evaluateJavascriptViaWebview(HttpRequest request) async {
     final body = await utf8.decoder.bind(request).join();
     final data = jsonDecode(body) as Map<String, dynamic>;
     final url = data['url'] as String;
+    if (!_isWebUrl(url)) return _refuseNonWebUrl(request);
     final headers =
         (data['headers'] as Map<String, dynamic>?)?.map(
           (key, value) => MapEntry(key, value.toString()),

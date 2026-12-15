@@ -29,6 +29,13 @@ Future<void> showAnimeShareScreenshotActions(
     format: "image/png",
     includeLibassSubtitles: includeSubtitles(),
   );
+  // mpv gives no frame while the stream is still loading, for audio only
+  // or once playback stopped: say so instead of acting on nothing.
+  void noFrame(BuildContext context) => botToast(
+    context.l10n.screenshot_failed,
+    tone: ShioriToastTone.error,
+    second: 3,
+  );
   onChanged?.call(false);
   final name =
       "${episode.manga.value!.name} ${episode.name} - ${currentPosition.toString()}"
@@ -39,6 +46,7 @@ Future<void> showAnimeShareScreenshotActions(
       onSetCover: (context) async {
         final imageBytes = await screenshot();
         if (!context.mounted) return;
+        if (imageBytes == null) return noFrame(context);
         final confirmed = await confirmUseAsMangaCover(context);
         if (!confirmed || !context.mounted) return;
         await applyMangaCover(context, episode.manga.value!, imageBytes);
@@ -47,11 +55,12 @@ Future<void> showAnimeShareScreenshotActions(
       onShare: (context) async {
         final imageBytes = await screenshot();
         if (context.mounted) {
+          if (imageBytes == null) return noFrame(context);
           final box = context.findRenderObject() as RenderBox?;
           await shareOrCopy(
             ShareParams(
               files: [
-                XFile.fromData(imageBytes!, name: name, mimeType: 'image/png'),
+                XFile.fromData(imageBytes, name: name, mimeType: 'image/png'),
               ],
               sharePositionOrigin: box!.localToGlobal(Offset.zero) & box.size,
             ),
@@ -61,9 +70,26 @@ Future<void> showAnimeShareScreenshotActions(
       },
       onSave: (context) async {
         final imageBytes = await screenshot();
-        final dir = await StorageProvider().getGalleryDirectory();
-        final file = File(path.join(dir!.path, "$name.png"));
-        file.writeAsBytesSync(imageBytes!);
+        if (imageBytes == null) {
+          if (context.mounted) noFrame(context);
+          return;
+        }
+        try {
+          final dir = await StorageProvider().getGalleryDirectory();
+          final file = File(path.join(dir!.path, "$name.png"));
+          await file.writeAsBytes(imageBytes, flush: true);
+        } catch (_) {
+          // No storage permission (the gallery folder could not be made),
+          // or a name longer than the file system allows.
+          if (context.mounted) {
+            botToast(
+              context.l10n.picture_save_failed,
+              tone: ShioriToastTone.error,
+              second: 3,
+            );
+          }
+          return;
+        }
         if (context.mounted) {
           botToast(context.l10n.picture_saved, second: 3);
         }

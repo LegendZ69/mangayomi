@@ -110,7 +110,7 @@ class MProviderBridged {
         positionalArgs[2] as String,
         // tagHex is optional (empty when the tag is already appended); coerce a
         // null/missing arg to "" so the call can't throw before the try/catch.
-        positionalArgs[3] as String? ?? '',
+        positionalArgs.get<String?>(3) ?? '',
       ),
     );
     interpreter.registertopLevelFunction(
@@ -314,12 +314,12 @@ class MProviderBridged {
     interpreter.registertopLevelFunction(
       'evalJs',
       (visitor, positionalArgs, namedArgs, _) =>
-          getJavascriptRuntime().evaluateAsync(positionalArgs[0] as String),
+          evalJsAsString(positionalArgs[0] as String),
     );
     interpreter.registertopLevelFunction(
       'evalJsSync',
       (visitor, positionalArgs, namedArgs, _) =>
-          getJavascriptRuntime().evaluate(positionalArgs[0] as String),
+          evalJsSyncAsString(positionalArgs[0] as String),
     );
     interpreter.registertopLevelFunction(
       'regExp',
@@ -354,7 +354,10 @@ class MProviderBridged {
       (visitor, positionalArgs, namedArgs, _) => http
           .post(
             Uri.parse('http://localhost:$cfPort/evaluateJavascriptViaWebview'),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
+            headers: {
+              HttpHeaders.contentTypeHeader: 'application/json',
+              ...webviewBridgeHeaders(),
+            },
             body: jsonEncode({
               'url': positionalArgs[0] as String,
               'headers': (positionalArgs[1] as Map).cast<String, String>(),
@@ -384,5 +387,50 @@ class MProviderBridged {
 
       return null;
     });
+  }
+}
+
+/// What `evalJs` gives an extension: the result as a String, as it did before
+/// the move to d4rt. A [JsEvalResult] has no bridge, so a script could do
+/// nothing with it but interpolate it. The runtime is the call's own, and is
+/// freed afterwards: kept, every call would hold a QuickJS runtime, its port
+/// and its channel entry for the rest of the session.
+@visibleForTesting
+Future<String> evalJsAsString(
+  String code, {
+  JavascriptRuntime Function() newRuntime = getJavascriptRuntime,
+}) async {
+  final runtime = newRuntime();
+  try {
+    return (await runtime.evaluateAsync(code)).stringResult;
+  } finally {
+    _freeRuntime(runtime);
+  }
+}
+
+/// The synchronous [evalJsAsString], behind `evalJsSync`.
+@visibleForTesting
+String evalJsSyncAsString(
+  String code, {
+  JavascriptRuntime Function() newRuntime = getJavascriptRuntime,
+}) {
+  final runtime = newRuntime();
+  try {
+    return runtime.evaluate(code).stringResult;
+  } finally {
+    _freeRuntime(runtime);
+  }
+}
+
+void _freeRuntime(JavascriptRuntime runtime) {
+  // The channel map is static and its closures hold the runtime, so dispose
+  // alone would not let it go.
+  JavascriptRuntime.channelFunctionsRegistered.remove(
+    runtime.getEngineInstanceId(),
+  );
+  try {
+    runtime.dispose();
+  } catch (_) {
+    // A leak report from the engine must not replace the script's result.
   }
 }

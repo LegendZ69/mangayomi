@@ -102,7 +102,7 @@ final class DoRestoreProvider
   }
 }
 
-String _$doRestoreHash() => r'61c70ed6cd5fdd3f046332e66278bbdbd6de72ba';
+String _$doRestoreHash() => r'2f2f3a8251a084fc41b7c2ebb1bb5112bee71456';
 
 /// Restores the backup at [path], replacing or merging into the library.
 ///

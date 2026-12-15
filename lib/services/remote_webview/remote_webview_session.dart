@@ -102,9 +102,20 @@ class RemoteWebViewSession {
         final controller =
             _controller ??
             await (_creating ?? _configured(_configFrom(params)));
-        final result = await controller.evaluateJavascript(
-          source: params['script'] as String? ?? '',
-        );
+        Object? result;
+        try {
+          result = await controller.evaluateJavascript(
+            source: params['script'] as String? ?? '',
+          );
+        } catch (error) {
+          // Android's WebView.evaluateJavascript never fails the callback with
+          // an error; a script that throws or yields an unsupported value
+          // (such as undefined on WKWebView) answers JSON "null". Letting an
+          // exception escape causes the extension server to pass Java null to
+          // ValueCallback.onReceiveValue, crashing Kotlin extensions with NPE.
+          _log('evaluateJavascript failed: $error');
+          return 'null';
+        }
         // Android hands back the value JSON-encoded ("null" when there is none).
         try {
           return jsonEncode(result);

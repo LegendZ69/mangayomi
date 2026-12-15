@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widgets.dart' as widgets;
@@ -166,8 +168,14 @@ class NovelHtmlContent extends StatelessWidget {
           ),
       },
       extensions: [
-        TagExtension(
-          tagsToExtend: {"img", "source"},
+        // Only the pictures the EPUB holds are drawn here. Any other <img>
+        // (a web chapter's network image) is left to flutter_html's own
+        // image builtin, which taking every <img> here hid behind an empty
+        // box.
+        MatcherExtension(
+          matcher: (extensionContext) =>
+              extensionContext.elementName == "source" ||
+              _epubImage(extensionContext.element) != null,
           builder: (extensionContext) {
             final element = extensionContext.node as dom.Element;
             final customWidget = _buildCustomWidgets(context, element);
@@ -179,11 +187,30 @@ class NovelHtmlContent extends StatelessWidget {
         ),
       ],
       onLinkTap: (url, attributes, element) {
-        if (url != null) {
+        // Only a web address opens the web view: an EPUB's relative link (a
+        // footnote or a contents entry in another file) is no page it can
+        // load. flutter_html scrolls to a "#fragment" itself.
+        final uri = url == null ? null : Uri.tryParse(url);
+        if (uri != null && (uri.isScheme('http') || uri.isScheme('https'))) {
           context.push("/mangawebview", extra: {'url': url, 'title': url});
         }
       },
     );
+  }
+
+  /// The bytes of the EPUB picture an <img> points at; null with no EPUB
+  /// (a web chapter) or for a picture the book does not hold.
+  Uint8List? _epubImage(dom.Element? element) {
+    if (epubBook == null || element == null) return null;
+    if (element.localName != "img" || element.getSrc == null) return null;
+    final fileName = element.getSrc!.split("/").last;
+    return epubBook!.images
+        .firstWhereOrNull(
+          (img) =>
+              img.name.endsWith(fileName) ||
+              img.name.contains(fileName.replaceAll('%20', ' ')),
+        )
+        ?.content;
   }
 
   Widget? _buildCustomWidgets(BuildContext context, dom.Element element) {
@@ -192,13 +219,7 @@ class NovelHtmlContent extends StatelessWidget {
     if (element.localName == "img" && element.getSrc != null) {
       final src = element.getSrc!;
       final fileName = src.split("/").last;
-      final image = epubBook!.images
-          .firstWhereOrNull(
-            (img) =>
-                img.name.endsWith(fileName) ||
-                img.name.contains(fileName.replaceAll('%20', ' ')),
-          )
-          ?.content;
+      final image = _epubImage(element);
 
       if (image != null) {
         return Padding(

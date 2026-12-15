@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_ar.dart';
@@ -93,8 +93,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -102,9 +101,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -831,6 +828,12 @@ abstract class AppLocalizations {
   /// **'Migrate to another source'**
   String get migrate_confirm;
 
+  /// No description provided for @migrate_no_chapters.
+  ///
+  /// In en, this message translates to:
+  /// **'No chapters found here, so what you read and bookmarked can\'t be carried over.'**
+  String get migrate_no_chapters;
+
   /// No description provided for @clean_database.
   ///
   /// In en, this message translates to:
@@ -1533,6 +1536,24 @@ abstract class AppLocalizations {
   /// **'In library'**
   String get in_library;
 
+  /// No description provided for @category_and_more.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} +{count}'**
+  String category_and_more(String name, int count);
+
+  /// No description provided for @added_to_library.
+  ///
+  /// In en, this message translates to:
+  /// **'Added to library'**
+  String get added_to_library;
+
+  /// No description provided for @removed_from_library.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed from library'**
+  String get removed_from_library;
+
   /// No description provided for @filter_scanlator_groups.
   ///
   /// In en, this message translates to:
@@ -1761,6 +1782,42 @@ abstract class AppLocalizations {
   /// **'Share'**
   String get share;
 
+  /// No description provided for @copy_link.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy link'**
+  String get copy_link;
+
+  /// No description provided for @link_copied.
+  ///
+  /// In en, this message translates to:
+  /// **'Link copied'**
+  String get link_copied;
+
+  /// No description provided for @show_in_finder.
+  ///
+  /// In en, this message translates to:
+  /// **'Show in Finder'**
+  String get show_in_finder;
+
+  /// No description provided for @show_in_file_explorer.
+  ///
+  /// In en, this message translates to:
+  /// **'Show in File Explorer'**
+  String get show_in_file_explorer;
+
+  /// No description provided for @show_in_file_manager.
+  ///
+  /// In en, this message translates to:
+  /// **'Show in file manager'**
+  String get show_in_file_manager;
+
+  /// No description provided for @no_longer_on_disk.
+  ///
+  /// In en, this message translates to:
+  /// **'This is no longer on disk'**
+  String get no_longer_on_disk;
+
   /// No description provided for @n_chapters.
   ///
   /// In en, this message translates to:
@@ -1952,6 +2009,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Files'**
   String get import_files;
+
+  /// No description provided for @import_folder.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder'**
+  String get import_folder;
+
+  /// No description provided for @import_folder_of_images.
+  ///
+  /// In en, this message translates to:
+  /// **'or a folder of images'**
+  String get import_folder_of_images;
+
+  /// No description provided for @import_files_count.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} files'**
+  String import_files_count(int count);
+
+  /// No description provided for @import_as_separate_series.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} separate series'**
+  String import_as_separate_series(int count);
+
+  /// No description provided for @import_as_separate_series_subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'One series per file, named after the file'**
+  String get import_as_separate_series_subtitle;
+
+  /// No description provided for @import_as_one_series.
+  ///
+  /// In en, this message translates to:
+  /// **'One series'**
+  String get import_as_one_series;
+
+  /// No description provided for @import_as_one_series_subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'All {count} files in it, named after {name}'**
+  String import_as_one_series_subtitle(int count, String name);
+
+  /// No description provided for @import_done_series.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 series imported} other{{count} series imported}}'**
+  String import_done_series(int count);
+
+  /// No description provided for @import_done_chapters.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 chapter added} other{{count} chapters added}}'**
+  String import_done_chapters(int count);
+
+  /// No description provided for @import_done_episodes.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 episode added} other{{count} episodes added}}'**
+  String import_done_episodes(int count);
+
+  /// No description provided for @import_skipped_existing.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 file was already imported and was skipped} other{{count} files were already imported and were skipped}}'**
+  String import_skipped_existing(int count);
+
+  /// No description provided for @import_failed_files.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 file could not be imported} other{{count} files could not be imported}}'**
+  String import_failed_files(int count);
 
   /// No description provided for @split_epub_chapters.
   ///
@@ -2469,6 +2598,12 @@ abstract class AppLocalizations {
   /// **'No new updates available'**
   String get no_new_updates_available;
 
+  /// No description provided for @update_check_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t check for updates. Try again later.'**
+  String get update_check_failed;
+
   /// No description provided for @uninstall.
   ///
   /// In en, this message translates to:
@@ -2582,6 +2717,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This image couldn\'t be loaded'**
   String get image_loading_error;
+
+  /// No description provided for @image_error_server_not_running.
+  ///
+  /// In en, this message translates to:
+  /// **'The extension server is not running.'**
+  String get image_error_server_not_running;
+
+  /// No description provided for @image_error_server_restarted.
+  ///
+  /// In en, this message translates to:
+  /// **'The extension server was restarted after this chapter was opened. Reload the chapter.'**
+  String get image_error_server_restarted;
+
+  /// No description provided for @image_error_source_answer.
+  ///
+  /// In en, this message translates to:
+  /// **'The source answered: {detail}'**
+  String image_error_source_answer(String detail);
+
+  /// No description provided for @image_error_http_status.
+  ///
+  /// In en, this message translates to:
+  /// **'The server answered HTTP {code}.'**
+  String image_error_http_status(int code);
+
+  /// No description provided for @image_error_network.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection failed.'**
+  String get image_error_network;
 
   /// No description provided for @add_episodes.
   ///
@@ -2858,6 +3023,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatic backups'**
   String get automatic_backups;
+
+  /// No description provided for @auto_backup_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic backup failed: {error}'**
+  String auto_backup_failed(Object error);
 
   /// No description provided for @backup_frequency.
   ///
@@ -3213,6 +3384,12 @@ abstract class AppLocalizations {
   /// **'Update library'**
   String get update_library;
 
+  /// No description provided for @update_category.
+  ///
+  /// In en, this message translates to:
+  /// **'Update “{name}”'**
+  String update_category(String name);
+
   /// No description provided for @updating_library.
   ///
   /// In en, this message translates to:
@@ -3309,11 +3486,29 @@ abstract class AppLocalizations {
   /// **'Picture saved'**
   String get picture_saved;
 
+  /// No description provided for @picture_save_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the picture'**
+  String get picture_save_failed;
+
+  /// No description provided for @screenshot_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t take a screenshot of this frame'**
+  String get screenshot_failed;
+
   /// No description provided for @cover_updated.
   ///
   /// In en, this message translates to:
   /// **'Cover updated'**
   String get cover_updated;
+
+  /// No description provided for @tracker_entry_no_cover.
+  ///
+  /// In en, this message translates to:
+  /// **'This entry has no cover'**
+  String get tracker_entry_no_cover;
 
   /// No description provided for @include_subtitles.
   ///
@@ -4479,6 +4674,162 @@ abstract class AppLocalizations {
   /// **'Rescan all local folders now'**
   String get rescan_local_folder;
 
+  /// No description provided for @auto_add_local_series.
+  ///
+  /// In en, this message translates to:
+  /// **'Add new local series to the library'**
+  String get auto_add_local_series;
+
+  /// No description provided for @auto_add_local_series_subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Otherwise they wait in Browse, under Local source'**
+  String get auto_add_local_series_subtitle;
+
+  /// No description provided for @local_scan_report.
+  ///
+  /// In en, this message translates to:
+  /// **'Local folders scan'**
+  String get local_scan_report;
+
+  /// No description provided for @local_scan_details.
+  ///
+  /// In en, this message translates to:
+  /// **'Details'**
+  String get local_scan_details;
+
+  /// No description provided for @local_scan_summary_added.
+  ///
+  /// In en, this message translates to:
+  /// **'{series} series and {chapters, plural, =1{1 chapter} other{{chapters} chapters}} added'**
+  String local_scan_summary_added(int series, int chapters);
+
+  /// No description provided for @local_scan_summary_removed.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 missing series removed} other{{count} missing series removed}}'**
+  String local_scan_summary_removed(int count);
+
+  /// No description provided for @local_scan_summary_skipped.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 folder skipped} other{{count} folders skipped}}'**
+  String local_scan_summary_skipped(int count);
+
+  /// No description provided for @local_scan_summary_missing.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 series is no longer on disk} other{{count} series are no longer on disk}}'**
+  String local_scan_summary_missing(int count);
+
+  /// No description provided for @local_scan_summary_unavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 local folder is unavailable} other{{count} local folders are unavailable}}'**
+  String local_scan_summary_unavailable(int count);
+
+  /// No description provided for @local_scan_nothing_new.
+  ///
+  /// In en, this message translates to:
+  /// **'Local folders are up to date'**
+  String get local_scan_nothing_new;
+
+  /// No description provided for @local_scan_nothing_new_hint.
+  ///
+  /// In en, this message translates to:
+  /// **'Put a folder per series, or an archive, a video or an EPUB on its own, in a local folder and scan again.'**
+  String get local_scan_nothing_new_hint;
+
+  /// No description provided for @local_scan_last.
+  ///
+  /// In en, this message translates to:
+  /// **'Last scan {time} · {series} series · {skipped} skipped'**
+  String local_scan_last(String time, int series, int skipped);
+
+  /// No description provided for @local_scan_section_added.
+  ///
+  /// In en, this message translates to:
+  /// **'Added'**
+  String get local_scan_section_added;
+
+  /// No description provided for @local_scan_section_skipped.
+  ///
+  /// In en, this message translates to:
+  /// **'Skipped'**
+  String get local_scan_section_skipped;
+
+  /// No description provided for @local_scan_section_missing.
+  ///
+  /// In en, this message translates to:
+  /// **'No longer on disk'**
+  String get local_scan_section_missing;
+
+  /// No description provided for @local_scan_section_unavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable folders'**
+  String get local_scan_section_unavailable;
+
+  /// No description provided for @local_scan_reason_folder_not_found.
+  ///
+  /// In en, this message translates to:
+  /// **'This local folder was not found. Is its drive connected?'**
+  String get local_scan_reason_folder_not_found;
+
+  /// No description provided for @local_scan_reason_folder_unreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'This local folder is empty or could not be read'**
+  String get local_scan_reason_folder_unreadable;
+
+  /// No description provided for @local_scan_unavailable_series.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 series cannot be opened} other{{count} series cannot be opened}}'**
+  String local_scan_unavailable_series(int count);
+
+  /// No description provided for @local_scan_reason_empty.
+  ///
+  /// In en, this message translates to:
+  /// **'The folder is empty'**
+  String get local_scan_reason_empty;
+
+  /// No description provided for @local_scan_reason_no_content.
+  ///
+  /// In en, this message translates to:
+  /// **'No images, archives, videos or EPUB files'**
+  String get local_scan_reason_no_content;
+
+  /// No description provided for @local_scan_reason_too_few_images.
+  ///
+  /// In en, this message translates to:
+  /// **'Fewer than two page images'**
+  String get local_scan_reason_too_few_images;
+
+  /// No description provided for @local_scan_reason_nested.
+  ///
+  /// In en, this message translates to:
+  /// **'Its files are more than one folder deep'**
+  String get local_scan_reason_nested;
+
+  /// No description provided for @local_scan_reason_unreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not be read: {error}'**
+  String local_scan_reason_unreadable(String error);
+
+  /// No description provided for @add_all_to_library.
+  ///
+  /// In en, this message translates to:
+  /// **'Add all to library'**
+  String get add_all_to_library;
+
+  /// No description provided for @local_scan_added_to_library.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 series added to the library} other{{count} series added to the library}}'**
+  String local_scan_added_to_library(int count);
+
   /// No description provided for @default_download_destination.
   ///
   /// In en, this message translates to:
@@ -4617,6 +4968,12 @@ abstract class AppLocalizations {
   /// **'Video list is empty'**
   String get video_list_empty;
 
+  /// No description provided for @video_ended_early.
+  ///
+  /// In en, this message translates to:
+  /// **'The video stopped before its end. Your place is saved.'**
+  String get video_ended_early;
+
   /// No description provided for @playback_speed_multiplier.
   ///
   /// In en, this message translates to:
@@ -4700,6 +5057,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remember brightness'**
   String get remember_player_brightness;
+
+  /// No description provided for @remember_player_speed.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember speed'**
+  String get remember_player_speed;
+
+  /// No description provided for @remember_player_speed_subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Start each episode at the speed the last one ended with.'**
+  String get remember_player_speed_subtitle;
+
+  /// No description provided for @player_controls_hide_delay.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide the controls after'**
+  String get player_controls_hide_delay;
 
   /// No description provided for @dns_over_https.
   ///
@@ -5367,11 +5742,107 @@ abstract class AppLocalizations {
   /// **'Stop'**
   String get stop;
 
+  /// No description provided for @start_server.
+  ///
+  /// In en, this message translates to:
+  /// **'Start server'**
+  String get start_server;
+
+  /// No description provided for @stop_server.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop server'**
+  String get stop_server;
+
+  /// No description provided for @restart_server.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart server'**
+  String get restart_server;
+
+  /// No description provided for @extension_server_running_on_port.
+  ///
+  /// In en, this message translates to:
+  /// **'Running on port {port}'**
+  String extension_server_running_on_port(int port);
+
+  /// No description provided for @extension_server_not_running.
+  ///
+  /// In en, this message translates to:
+  /// **'Not running'**
+  String get extension_server_not_running;
+
+  /// No description provided for @extension_server_started_at.
+  ///
+  /// In en, this message translates to:
+  /// **'Started {time} · {file}'**
+  String extension_server_started_at(String time, String file);
+
+  /// No description provided for @extension_server_leftover.
+  ///
+  /// In en, this message translates to:
+  /// **'Left over from an earlier session'**
+  String get extension_server_leftover;
+
+  /// No description provided for @extension_server_external.
+  ///
+  /// In en, this message translates to:
+  /// **'Not started by Mangayomi'**
+  String get extension_server_external;
+
+  /// No description provided for @extension_server_jar_changed.
+  ///
+  /// In en, this message translates to:
+  /// **'The server file changed after this server started. Restart to use it.'**
+  String get extension_server_jar_changed;
+
+  /// No description provided for @extension_server_restarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Extension server restarted on port {port}'**
+  String extension_server_restarted(int port);
+
+  /// No description provided for @extension_server_start_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'The extension server did not start. Check the Java and server files.'**
+  String get extension_server_start_failed;
+
+  /// No description provided for @extension_server_stop_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'The extension server is still running. It could not be stopped.'**
+  String get extension_server_stop_failed;
+
+  /// No description provided for @extension_server_not_running_banner.
+  ///
+  /// In en, this message translates to:
+  /// **'The extension server is not running, so Mihon extensions cannot load.'**
+  String get extension_server_not_running_banner;
+
+  /// No description provided for @extension_server_replaced_leftover.
+  ///
+  /// In en, this message translates to:
+  /// **'An extension server left running by an earlier session was replaced.'**
+  String get extension_server_replaced_leftover;
+
   /// No description provided for @webview.
   ///
   /// In en, this message translates to:
   /// **'Webview'**
   String get webview;
+
+  /// No description provided for @webview_open_app_title.
+  ///
+  /// In en, this message translates to:
+  /// **'Open this link in another app?'**
+  String get webview_open_app_title;
+
+  /// No description provided for @webview_open_app.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get webview_open_app;
 
   /// No description provided for @tts.
   ///
@@ -5927,6 +6398,12 @@ abstract class AppLocalizations {
   /// **'Rolled back to the pre-change snapshot.'**
   String get roll_back_done;
 
+  /// No description provided for @roll_back_from_data_and_storage.
+  ///
+  /// In en, this message translates to:
+  /// **'To roll back, use Roll back last change in Data and storage.'**
+  String get roll_back_from_data_and_storage;
+
   /// No description provided for @restoring_backup.
   ///
   /// In en, this message translates to:
@@ -6164,6 +6641,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Copied to the clipboard'**
   String get error_reports_copied;
+
+  /// No description provided for @error_reports_link_copied.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t open the browser. The link to the report is on the clipboard.'**
+  String get error_reports_link_copied;
 
   /// No description provided for @error_reports_clear.
   ///
@@ -6429,11 +6912,71 @@ abstract class AppLocalizations {
   /// **'Turn on NSFW sources in Browse settings to search them.'**
   String get global_search_all_nsfw_hint;
 
+  /// No description provided for @global_search_all_switched_off.
+  ///
+  /// In en, this message translates to:
+  /// **'Every source you have for this is in a language that is switched off.'**
+  String get global_search_all_switched_off;
+
+  /// No description provided for @global_search_all_switched_off_hint.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn a language back on with the filter button on the Sources tab.'**
+  String get global_search_all_switched_off_hint;
+
   /// No description provided for @missing_source_check_result_message.
   ///
   /// In en, this message translates to:
   /// **'These library entries point at a source that isn\'t installed on this device. Tap one to migrate it to an installed source, install the matching extension, or use \"Delete a source & its manga\" to remove them.'**
   String get missing_source_check_result_message;
+
+  /// No description provided for @check_downloads.
+  ///
+  /// In en, this message translates to:
+  /// **'Check downloads'**
+  String get check_downloads;
+
+  /// No description provided for @check_downloads_subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare what is marked as downloaded with the files on disk and fix the marks that are wrong, for instance after restoring a backup made on another device.'**
+  String get check_downloads_subtitle;
+
+  /// No description provided for @check_downloads_all_good.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{Nothing is marked as downloaded} =1{The one download is on disk} other{All {count} downloads are on disk}}'**
+  String check_downloads_all_good(int count);
+
+  /// No description provided for @check_downloads_fix_title.
+  ///
+  /// In en, this message translates to:
+  /// **'Fix the downloaded marks?'**
+  String get check_downloads_fix_title;
+
+  /// No description provided for @check_downloads_fix_message.
+  ///
+  /// In en, this message translates to:
+  /// **'{missing, plural, =0{} =1{1 chapter marked as downloaded is no longer on disk. } other{{missing} chapters marked as downloaded are no longer on disk. }}{found, plural, =0{} =1{1 chapter found on disk is not marked. } other{{found} chapters found on disk are not marked. }}No file is deleted.'**
+  String check_downloads_fix_message(int missing, int found);
+
+  /// No description provided for @check_downloads_fix.
+  ///
+  /// In en, this message translates to:
+  /// **'Fix'**
+  String get check_downloads_fix;
+
+  /// No description provided for @check_downloads_done.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded marks fixed'**
+  String get check_downloads_done;
+
+  /// No description provided for @check_downloads_unreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'The download folder can\'t be reached, so nothing was changed.'**
+  String get check_downloads_unreachable;
 
   /// No description provided for @related_titles.
   ///
@@ -7371,6 +7914,24 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 chapter queued} other{{count} chapters queued}}'**
   String n_chapters_queued(int count);
 
+  /// No description provided for @queue_chapters_confirm_title.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue {count} chapters?'**
+  String queue_chapters_confirm_title(int count);
+
+  /// No description provided for @queue_chapters_confirm_message.
+  ///
+  /// In en, this message translates to:
+  /// **'The unread chapters of {series} series. They download in the order of the queue.'**
+  String queue_chapters_confirm_message(int series);
+
+  /// No description provided for @nothing_to_download.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing left to download'**
+  String get nothing_to_download;
+
   /// No description provided for @n_selected.
   ///
   /// In en, this message translates to:
@@ -7641,6 +8202,30 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 entry couldn\'t be updated} other{{count} entries couldn\'t be updated}}'**
   String update_failed_count(int count);
 
+  /// No description provided for @library_update_found_chapters.
+  ///
+  /// In en, this message translates to:
+  /// **'{chapters, plural, =1{1 new chapter} other{{chapters} new chapters}} in {series, plural, =1{1 series} other{{series} series}}'**
+  String library_update_found_chapters(int chapters, int series);
+
+  /// No description provided for @library_update_found_episodes.
+  ///
+  /// In en, this message translates to:
+  /// **'{episodes, plural, =1{1 new episode} other{{episodes} new episodes}} in {series, plural, =1{1 series} other{{series} series}}'**
+  String library_update_found_episodes(int episodes, int series);
+
+  /// No description provided for @library_update_no_new_chapters.
+  ///
+  /// In en, this message translates to:
+  /// **'No new chapters'**
+  String get library_update_no_new_chapters;
+
+  /// No description provided for @library_update_no_new_episodes.
+  ///
+  /// In en, this message translates to:
+  /// **'No new episodes'**
+  String get library_update_no_new_episodes;
+
   /// No description provided for @sort_ascending.
   ///
   /// In en, this message translates to:
@@ -7874,6 +8459,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show these shortcuts'**
   String get shortcut_show;
+
+  /// No description provided for @shortcut_find.
+  ///
+  /// In en, this message translates to:
+  /// **'Search this screen'**
+  String get shortcut_find;
+
+  /// No description provided for @shortcut_close.
+  ///
+  /// In en, this message translates to:
+  /// **'Close the search or the selection'**
+  String get shortcut_close;
 
   /// No description provided for @color_red.
   ///
@@ -8677,6 +9274,417 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'These items are too long to sync and were left out: {items}'**
   String sync_rows_not_sent(String items);
+
+  /// No description provided for @update_repository.
+  ///
+  /// In en, this message translates to:
+  /// **'Update repository'**
+  String get update_repository;
+
+  /// No description provided for @update_repository_custom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom repository'**
+  String get update_repository_custom;
+
+  /// No description provided for @update_repository_custom_hint.
+  ///
+  /// In en, this message translates to:
+  /// **'owner/repo'**
+  String get update_repository_custom_hint;
+
+  /// No description provided for @update_repository_invalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a repository in owner/repo format.'**
+  String get update_repository_invalid;
+
+  /// No description provided for @update_branch.
+  ///
+  /// In en, this message translates to:
+  /// **'Tracked branch'**
+  String get update_branch;
+
+  /// No description provided for @update_branch_custom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom branch'**
+  String get update_branch_custom;
+
+  /// No description provided for @update_branch_custom_hint.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch name'**
+  String get update_branch_custom_hint;
+
+  /// No description provided for @update_branch_invalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid branch name.'**
+  String get update_branch_invalid;
+
+  /// No description provided for @update_channel.
+  ///
+  /// In en, this message translates to:
+  /// **'Update channel'**
+  String get update_channel;
+
+  /// No description provided for @update_channel_releases.
+  ///
+  /// In en, this message translates to:
+  /// **'Releases'**
+  String get update_channel_releases;
+
+  /// No description provided for @update_channel_pre_releases.
+  ///
+  /// In en, this message translates to:
+  /// **'Pre-releases'**
+  String get update_channel_pre_releases;
+
+  /// No description provided for @update_channel_latest_commits.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest commits'**
+  String get update_channel_latest_commits;
+
+  /// No description provided for @check_for_latest_commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Check for latest commit'**
+  String get check_for_latest_commit;
+
+  /// No description provided for @checking_for_latest_commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking for latest commit…'**
+  String get checking_for_latest_commit;
+
+  /// No description provided for @no_new_commits_available.
+  ///
+  /// In en, this message translates to:
+  /// **'Already at the latest commit'**
+  String get no_new_commits_available;
+
+  /// No description provided for @new_commit_available.
+  ///
+  /// In en, this message translates to:
+  /// **'New commit available'**
+  String get new_commit_available;
+
+  /// No description provided for @commit_check_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t check commits.'**
+  String get commit_check_failed;
+
+  /// No description provided for @update_current_commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Current commit'**
+  String get update_current_commit;
+
+  /// No description provided for @update_latest_commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest commit'**
+  String get update_latest_commit;
+
+  /// No description provided for @update_commits_ahead.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 commit ahead} other{{count} commits ahead}}'**
+  String update_commits_ahead(int count);
+
+  /// No description provided for @update_commits_behind.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 commit behind} other{{count} commits behind}}'**
+  String update_commits_behind(int count);
+
+  /// No description provided for @update_commit_unknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Not embedded'**
+  String get update_commit_unknown;
+
+  /// No description provided for @update_commit_dialog_title.
+  ///
+  /// In en, this message translates to:
+  /// **'Newer commits available'**
+  String get update_commit_dialog_title;
+
+  /// No description provided for @update_commit_hint.
+  ///
+  /// In en, this message translates to:
+  /// **'These commits are ahead on the tracked branch. Review the changes on GitHub or install the latest release if available.'**
+  String get update_commit_hint;
+
+  /// No description provided for @update_commit_install_release.
+  ///
+  /// In en, this message translates to:
+  /// **'Install v{version}'**
+  String update_commit_install_release(String version);
+
+  /// No description provided for @update_view_changes.
+  ///
+  /// In en, this message translates to:
+  /// **'View changes'**
+  String get update_view_changes;
+
+  /// No description provided for @update_view_ci_build.
+  ///
+  /// In en, this message translates to:
+  /// **'View CI build'**
+  String get update_view_ci_build;
+
+  /// No description provided for @update_dismiss_commit.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip this commit'**
+  String get update_dismiss_commit;
+
+  /// No description provided for @update_hint_install_desktop.
+  ///
+  /// In en, this message translates to:
+  /// **'The app downloads the update, installs it, and restarts automatically. Your library stays as it is.'**
+  String get update_hint_install_desktop;
+
+  /// No description provided for @update_hint_install_desktop_package.
+  ///
+  /// In en, this message translates to:
+  /// **'The app downloads the update package and opens the system installer. Your library stays as it is.'**
+  String get update_hint_install_desktop_package;
+
+  /// No description provided for @update_installing_desktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing update and restarting…'**
+  String get update_installing_desktop;
+
+  /// No description provided for @update_desktop_write_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t write the update file.'**
+  String get update_desktop_write_failed;
+
+  /// No description provided for @update_desktop_install_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t install the update: {error}'**
+  String update_desktop_install_failed(String error);
+
+  /// No description provided for @update_desktop_opened_installer.
+  ///
+  /// In en, this message translates to:
+  /// **'Installer opened. Finish the update in the opened window.'**
+  String get update_desktop_opened_installer;
+
+  /// No description provided for @version_history.
+  ///
+  /// In en, this message translates to:
+  /// **'Version history'**
+  String get version_history;
+
+  /// No description provided for @version_history_subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Releases and recent commits'**
+  String get version_history_subtitle;
+
+  /// No description provided for @version_history_releases.
+  ///
+  /// In en, this message translates to:
+  /// **'Releases'**
+  String get version_history_releases;
+
+  /// No description provided for @version_history_commits.
+  ///
+  /// In en, this message translates to:
+  /// **'Commits'**
+  String get version_history_commits;
+
+  /// No description provided for @version_history_no_releases.
+  ///
+  /// In en, this message translates to:
+  /// **'No releases found'**
+  String get version_history_no_releases;
+
+  /// No description provided for @version_history_no_releases_hint.
+  ///
+  /// In en, this message translates to:
+  /// **'This repository hasn\'t published any releases yet. Check the Commits tab or switch repositories.'**
+  String get version_history_no_releases_hint;
+
+  /// No description provided for @version_history_no_commits.
+  ///
+  /// In en, this message translates to:
+  /// **'No commits found'**
+  String get version_history_no_commits;
+
+  /// No description provided for @version_history_current_badge.
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get version_history_current_badge;
+
+  /// No description provided for @version_history_latest_badge.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest'**
+  String get version_history_latest_badge;
+
+  /// No description provided for @version_history_ahead_badge.
+  ///
+  /// In en, this message translates to:
+  /// **'New'**
+  String get version_history_ahead_badge;
+
+  /// No description provided for @version_history_install.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get version_history_install;
+
+  /// No description provided for @version_history_reinstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Reinstall'**
+  String get version_history_reinstall;
+
+  /// No description provided for @version_history_update.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get version_history_update;
+
+  /// No description provided for @version_history_reinstall_confirm_title.
+  ///
+  /// In en, this message translates to:
+  /// **'Install v{version}?'**
+  String version_history_reinstall_confirm_title(String version);
+
+  /// No description provided for @version_history_reinstall_confirm_message.
+  ///
+  /// In en, this message translates to:
+  /// **'Your installed version is v{current}. Installing v{target} will replace the current app.'**
+  String version_history_reinstall_confirm_message(
+    String current,
+    String target,
+  );
+
+  /// No description provided for @version_history_view_on_github.
+  ///
+  /// In en, this message translates to:
+  /// **'View on GitHub'**
+  String get version_history_view_on_github;
+
+  /// No description provided for @version_history_commit_copied.
+  ///
+  /// In en, this message translates to:
+  /// **'Commit hash copied'**
+  String get version_history_commit_copied;
+
+  /// No description provided for @version_history_copy_sha.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy hash'**
+  String get version_history_copy_sha;
+
+  /// No description provided for @version_history_ahead_summary.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 commit ahead on {branch}} other{{count} commits ahead on {branch}}}'**
+  String version_history_ahead_summary(int count, String branch);
+
+  /// No description provided for @version_history_up_to_date_summary.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date on {branch}'**
+  String version_history_up_to_date_summary(String branch);
+
+  /// No description provided for @update_error_repo_not_found.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository not found on GitHub ({repo}).'**
+  String update_error_repo_not_found(String repo);
+
+  /// No description provided for @update_error_repo_or_branch_not_found.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository or branch not found on GitHub ({repo} · {branch}).'**
+  String update_error_repo_or_branch_not_found(String repo, String branch);
+
+  /// No description provided for @update_error_branch_not_found.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch “{branch}” was not found in {repo}.'**
+  String update_error_branch_not_found(String repo, String branch);
+
+  /// No description provided for @update_error_rate_limited.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub API rate limit reached. Try again later.'**
+  String get update_error_rate_limited;
+
+  /// No description provided for @update_error_rate_limited_until.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub API rate limit reached. Try again after {time}.'**
+  String update_error_rate_limited_until(String time);
+
+  /// No description provided for @update_error_network.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t connect to GitHub. Check your internet connection.'**
+  String get update_error_network;
+
+  /// No description provided for @update_change_repository.
+  ///
+  /// In en, this message translates to:
+  /// **'Change repository'**
+  String get update_change_repository;
+
+  /// No description provided for @update_change_branch.
+  ///
+  /// In en, this message translates to:
+  /// **'Change branch'**
+  String get update_change_branch;
+
+  /// No description provided for @update_commit_hint_in_app.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads this commit, builds the update locally, and restarts the app automatically. Your library stays as it is.'**
+  String get update_commit_hint_in_app;
+
+  /// No description provided for @update_source_downloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading source…'**
+  String get update_source_downloading;
+
+  /// No description provided for @update_source_extracting.
+  ///
+  /// In en, this message translates to:
+  /// **'Extracting source…'**
+  String get update_source_extracting;
+
+  /// No description provided for @update_source_fetching_deps.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetching dependencies…'**
+  String get update_source_fetching_deps;
+
+  /// No description provided for @update_source_building.
+  ///
+  /// In en, this message translates to:
+  /// **'Building update…'**
+  String get update_source_building;
+
+  /// No description provided for @update_source_failed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t build the update: {error}'**
+  String update_source_failed(String error);
 }
 
 class _AppLocalizationsDelegate

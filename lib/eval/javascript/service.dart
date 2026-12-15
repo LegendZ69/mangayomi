@@ -7,6 +7,7 @@ import 'package:mangayomi/eval/javascript/js_errors.dart';
 import 'package:mangayomi/eval/http_response_extensions.dart';
 import 'package:mangayomi/eval/javascript/extractors.dart';
 import 'package:mangayomi/eval/javascript/http.dart';
+import 'package:mangayomi/eval/javascript/js_runtime.dart';
 import 'package:mangayomi/eval/javascript/preferences.dart';
 import 'package:mangayomi/eval/javascript/utils.dart';
 import 'package:mangayomi/eval/model/filter.dart';
@@ -24,13 +25,34 @@ class JsExtensionService implements ExtensionService {
   @override
   late Source source;
   bool _isInitialized = false;
+  bool _isLoading = false;
   late JsDomSelector _jsDomSelector;
 
   JsExtensionService(this.source);
 
   void _init() {
     if (_isInitialized) return;
-    runtime = getJavascriptRuntime();
+    // A source that reads a setting while it loads, in its constructor or at
+    // the top level, asks this service (through the service cache) for its
+    // settings before `extention` exists. That used to start another load,
+    // which read the setting again, until the stack overflowed with one
+    // engine per level. Failing the read lets the source report it instead.
+    if (_isLoading) {
+      throw StateError(
+        '${source.name ?? 'The source'} read a setting while it was still loading; '
+        'read it inside a method instead',
+      );
+    }
+    _isLoading = true;
+    try {
+      _load();
+    } finally {
+      _isLoading = false;
+    }
+  }
+
+  void _load() {
+    runtime = newExtensionJsRuntime();
     JsHttpClient(runtime).init();
     _jsDomSelector = JsDomSelector(runtime)..init();
     JsUtils(runtime).init();
@@ -90,12 +112,19 @@ async function jsonStringify(fn) {
     // later call answered its default. That is what "Video list is empty"
     // was: not an empty list from the source, but a source that never loaded.
     // See #873.
-    _throwIfError(
-      runtime.evaluate('''${source.sourceCode}
+    try {
+      _throwIfError(
+        runtime.evaluate('''${source.sourceCode}
 var extention = new DefaultExtension();
 '''),
-      'loading the source',
-    );
+        'loading the source',
+      );
+    } catch (_) {
+      // dispose() only frees a source that loaded, and the next call makes a
+      // new engine, so this one has to be freed here.
+      runtime.dispose();
+      rethrow;
+    }
     _isInitialized = true;
   }
 
@@ -103,6 +132,9 @@ var extention = new DefaultExtension();
   void dispose() {
     if (!_isInitialized) return;
     _jsDomSelector.dispose();
+    // The engine is native memory nothing else frees, and withExtensionService
+    // makes one per call.
+    runtime.dispose();
     _isInitialized = false;
   }
 
@@ -193,7 +225,8 @@ var extention = new DefaultExtension();
   @override
   Future<String> getHtmlContent(String name, String url) async {
     _init();
-    final res = (await runtime.handlePromise(
+    final res = (await settleJsPromise(
+      runtime,
       await runtime.evaluateAsync(
         'jsonStringify(() => extention.getHtmlContent(${jsonEncode(name)}, ${jsonEncode(url)}))',
       ),
@@ -204,7 +237,8 @@ var extention = new DefaultExtension();
   @override
   Future<String> cleanHtmlContent(String html) async {
     _init();
-    final res = (await runtime.handlePromise(
+    final res = (await settleJsPromise(
+      runtime,
       await runtime.evaluateAsync(
         'jsonStringify(() => extention.cleanHtmlContent(${jsonEncode(html)}))',
       ),
@@ -262,7 +296,20 @@ var extention = new DefaultExtension();
     );
     _throwIfError(evaluated, call);
 
-    final promised = await runtime.handlePromise(evaluated);
+    final JsEvalResult promised;
+    try {
+      promised = await settleJsPromise(runtime, evaluated);
+    } catch (e) {
+      // A rejected promise arrives as the error it was rejected with, which
+      // does not say which source it came from.
+      throw Exception(
+        jsExtensionErrorMessage(
+          sourceName: source.name ?? 'unknown',
+          whileDoing: call,
+          reported: e.toString(),
+        ),
+      );
+    }
     _throwIfError(promised, call);
 
     return jsonDecode(promised.stringResult) as T;

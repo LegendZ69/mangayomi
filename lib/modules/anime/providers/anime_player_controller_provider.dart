@@ -62,11 +62,20 @@ class AnimeStreamController extends _$AnimeStreamController
   Duration getCurrentPosition() {
     if (incognitoMode) return Duration.zero;
     final position = episode.lastPageRead ?? '0';
-    return Duration(
-      milliseconds: episode.isRead!
-          ? 0
-          : int.parse(position.isEmpty ? "0" : position),
-    );
+    final milliseconds = episode.isRead!
+        ? 0
+        : int.parse(position.isEmpty ? "0" : position);
+    // An unseen episode whose saved position is its end (marked unseen
+    // without a reset, synced or restored that way) starts over: opened at
+    // the end it completes at once, is seen again and autoplay moves on.
+    // Only a position right at the stored duration counts: a refresh puts
+    // back what the source reports there, in its own unit, and a position
+    // merely past such a number is still a place to resume from.
+    final total = int.tryParse(episode.duration ?? '') ?? 0;
+    if (total > 0 && (milliseconds - total).abs() <= 1000) {
+      return Duration.zero;
+    }
+    return Duration(milliseconds: milliseconds);
   }
 
   void setCurrentPosition(
@@ -76,6 +85,14 @@ class AnimeStreamController extends _$AnimeStreamController
   }) {
     if (episode.isRead!) return;
     if (incognitoMode) return;
+    // Opening a media resets the player's position and duration to zero
+    // until it has loaded: leaving before that, or a link that never loads,
+    // would write 0 over the resume point. A zero position with a known
+    // duration is a real return to the start and is kept.
+    if (duration == Duration.zero &&
+        (totalDuration == null || totalDuration == Duration.zero)) {
+      return;
+    }
     final markEpisodeAsSeenType = ref.read(markEpisodeAsSeenTypeStateProvider);
     final isWatch =
         totalDuration != null &&
@@ -92,7 +109,8 @@ class AnimeStreamController extends _$AnimeStreamController
         ep.duration = totalDuration.inMilliseconds.toString();
       }
       ep.updatedAt = DateTime.now().millisecondsSinceEpoch;
-      chapterRepository.save(ep);
+      // With the bookmark as stored, set meanwhile from elsewhere.
+      chapterRepository.saveProgress(ep);
       if (isWatch) {
         episode.updateTrackChapterRead(ref);
       }

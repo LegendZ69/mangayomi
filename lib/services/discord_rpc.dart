@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_discord_rpc_fork/flutter_discord_rpc.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
@@ -8,6 +10,16 @@ import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 
 DiscordRPC? discordRpc;
+
+/// Makes [rpc] the app's [discordRpc] once its plugin is ready, and connects
+/// it. The main screen asks for a connection as it first shows, which can be
+/// before this: the global was still null then, or set with the plugin not
+/// initialised, and the only startup connect was lost.
+Future<void> startDiscordRpc(DiscordRPC rpc) async {
+  await rpc.initialize();
+  discordRpc = rpc;
+  unawaited(rpc.connect());
+}
 
 class DiscordRPC {
   /// Id of the Discord Application
@@ -65,7 +77,23 @@ class DiscordRPC {
     await FlutterDiscordRPC.initialize(applicationId);
   }
 
+  /// The connect under way. Startup connects as soon as the plugin is ready
+  /// and the main screen may ask at the same moment: the second joins the
+  /// first rather than opening a connection of its own. Only the connect
+  /// itself is shared, not the idle text after it: a disconnect and a new
+  /// connect in those seconds would otherwise join one already over.
+  Future<bool>? _connecting;
+
   Future<void> connect([dynamic ref]) async {
+    final connected = await (_connecting ??= _connect(ref)
+        .whenComplete(() => _connecting = null));
+    if (!connected) return;
+    await Future.delayed(Duration(seconds: 3));
+    await showIdleText();
+  }
+
+  /// Whether this call opened the connection.
+  Future<bool> _connect(dynamic ref) async {
     final enableDiscordRpc = ref != null
         ? ref.read(enableDiscordRpcStateProvider) as bool
         : (settingsRepository.current.enableDiscordRpc ?? true);
@@ -80,7 +108,7 @@ class DiscordRPC {
         : (settingsRepository.current.rpcShowReadingWatchingProgress ?? true);
     if (enableDiscordRpc && (!hideDiscordRpcInIncognito || !incognitoMode)) {
       final rpc = FlutterDiscordRPC.instance;
-      if (rpc.isConnected || _retrying) return;
+      if (rpc.isConnected || _retrying) return false;
       try {
         await rpc.connect(
           autoRetry: autoRetry,
@@ -88,16 +116,16 @@ class DiscordRPC {
         );
       } catch (error, stack) {
         recordError(error, stack: stack, source: 'discord_rpc');
-        return;
+        return false;
       }
       if (!rpc.isConnected) {
         // Discord is closed: the plugin keeps trying on its own.
         _retrying = autoRetry;
-        return;
+        return false;
       }
-      await Future.delayed(Duration(seconds: 3));
-      await showIdleText();
+      return true;
     }
+    return false;
   }
 
   Future<void> showIdleText() async {

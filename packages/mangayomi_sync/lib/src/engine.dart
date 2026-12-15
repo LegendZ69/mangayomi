@@ -67,6 +67,18 @@ class SyncEngine {
     final mangaRemap = <int, int>{};
     final chapterRemap = <int, int>{};
 
+    // Deletions first. A title or chapter deleted and added again in the same
+    // upload (merging duplicates, a local series imported again) shares the
+    // deleted one's natural key: while that row is still live, the new one is
+    // adopted onto it, and the deletion then took the new one with it, on
+    // every device. A row deleted here is still brought back by an upload
+    // newer than the deletion.
+    for (final entity in syncEntities) {
+      for (final id in request.deleted[entity] ?? const <int>[]) {
+        _delete(entity, _canonical(entity, id));
+      }
+    }
+
     for (final row in request.rows['categories']!) {
       if (_upsert('categories', row)) {
         applied['categories']!.add(row['clientId']);
@@ -126,12 +138,6 @@ class SyncEngine {
           'updatedAt': settings['updatedAt'],
           'data': settings['data'],
         });
-
-    for (final entity in syncEntities) {
-      for (final id in request.deleted[entity] ?? const <int>[]) {
-        _delete(entity, _canonical(entity, id));
-      }
-    }
 
     return _pull(request, applied, settingsApplied, mangaRemap, chapterRemap);
   }
@@ -286,7 +292,12 @@ class SyncEngine {
       final more = rows.length > pageSize;
       final page = more ? rows.sublist(0, pageSize) : rows;
       hasMore |= more;
-      cursors[entity] = more ? '${page.last.receivedAt}' : null;
+      // Never null once a page was served, finished or not: the device sends
+      // the cursors back as they are, and a null one started this entity over
+      // from `since` while another was still paging, sending its rows again
+      // on every page.
+      cursors[entity] =
+          '${page.isNotEmpty ? page.last.receivedAt : (cursor ?? since)}';
       if (cursor == null) {
         totalCounts[entity] = _store.countChanges(
           entity: entity,
@@ -311,9 +322,9 @@ class SyncEngine {
     final moreDeleted = deleted.length > pageSize;
     final deletedPage = moreDeleted ? deleted.sublist(0, pageSize) : deleted;
     hasMore |= moreDeleted;
-    cursors['tombstones'] = moreDeleted
-        ? '${deletedPage.last.receivedAt}'
-        : null;
+    // Never null either, as above.
+    cursors['tombstones'] =
+        '${deletedPage.isNotEmpty ? deletedPage.last.receivedAt : (tombstoneCursor ?? since)}';
     if (tombstoneCursor == null) {
       totalCounts['tombstones'] = _store.countChanges(
         deleted: true,

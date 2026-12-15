@@ -58,7 +58,7 @@ jobs:
       - name: build android apks (split per ABI)
         run: |
           export GRADLE_OPTS="-Xmx4096m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC"
-          flutter build apk --release --split-per-abi --verbose
+          flutter build apk --release --split-per-abi --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
           cd build/app/outputs/flutter-apk
           mv app-arm64-v8a-release.apk Mangayomi-${{ github.ref_name }}-android-arm64-v8a.apk
           mv app-armeabi-v7a-release.apk Mangayomi-${{ github.ref_name }}-android-armeabi-v7a.apk
@@ -135,7 +135,7 @@ jobs:
       - name: build android tv apks (split per ABI)
         run: |
           export GRADLE_OPTS="-Xmx4096m -XX:MaxMetaspaceSize=512m -XX:+UseG1GC"
-          flutter build apk --release --split-per-abi --verbose
+          flutter build apk --release --split-per-abi --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
           cd build/app/outputs/flutter-apk
           mv app-arm64-v8a-release.apk Mangayomi-${{ github.ref_name }}-android-tv-arm64-v8a.apk
           mv app-armeabi-v7a-release.apk Mangayomi-${{ github.ref_name }}-android-tv-armeabi-v7a.apk
@@ -201,7 +201,7 @@ jobs:
         env:
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
         run: |
-          flutter build ios --release --no-codesign
+          flutter build ios --release --no-codesign --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
           mkdir -p build/ios/iphoneos/Payload
           mv build/ios/iphoneos/Runner.app build/ios/iphoneos/Payload/
           ./zsign -f -k ./certificate.p12 -p "$P12_PASSWORD" -m ./profile.mobileprovision ./build/ios/iphoneos/Payload/Runner.app
@@ -242,7 +242,7 @@ jobs:
           cd macos
           pod update
           cd ..
-          flutter build macos --release --verbose
+          flutter build macos --release --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
           brew install create-dmg
           create-dmg --volname Mangayomi-${{ github.ref_name }}-macos --window-pos 200 120 --window-size 800 450 --icon-size 100 --app-drop-link 600 185 Mangayomi-${{ github.ref_name }}-macos.dmg build/macos/Build/Products/Release/Mangayomi.app
 
@@ -280,7 +280,7 @@ jobs:
       # only, with nothing kept to read them back. The other platforms are not
       # obfuscated, and the code is open, so there was nothing to hide.
       - name: build windows app
-        run: flutter build windows --release --verbose
+        run: flutter build windows --release --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       # The installer, from the app built above. inno_bundle is the project's
       # own dev dependency, at the version in pubspec.lock.
@@ -343,7 +343,7 @@ jobs:
         run: flutter pub get
 
       - name: build linux
-        run: flutter build linux --release --verbose
+        run: flutter build linux --release --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Zip
         uses: thedoctor0/zip-release@0.7.6

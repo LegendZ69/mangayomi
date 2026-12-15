@@ -110,6 +110,28 @@ void main() {
     final (status, _) = await device.pair(invite.code, 'Unknown');
     expect(status, 403);
     expect(server.devices(), isEmpty);
+    // The host spent the code on the refused device: it is not shown as
+    // open for another.
+    expect(server.invite, isNull);
+  });
+
+  test('a device that stops waiting before it is let in stays out', () async {
+    final invite = await server.openPairing();
+    final device = await peer();
+    final asked = requested();
+    unawaited(statusOrRefused(device.pair(invite.code, 'Gone')));
+    final event = await asked;
+    expect(server.invite, isNull, reason: 'the code was used');
+    device.close();
+    // Until the host has seen the connection go.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final events = <ServerEvent>[];
+    final listening = server.events.listen(events.add);
+    expect(server.answer(event.pairing.id, accept: true), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    await listening.cancel();
+    expect(server.devices(), isEmpty);
+    expect(events.whereType<DevicePaired>(), isEmpty);
   });
 
   test('a wrong code does not pair', () async {

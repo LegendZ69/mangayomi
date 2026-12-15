@@ -17,6 +17,21 @@ void main() {
     expect(isJpegImage(Uint8List(0)), isFalse);
   });
 
+  test('a file that cannot be converted is left to fail, without throwing: '
+      'the reader shows its error state then', () async {
+    expect(
+      await convertForNativeDecoder('/nonexistent/mangayomi/page.jpg'),
+      isNull,
+    );
+  });
+
+  test('the slices of a page failing together share one conversion', () async {
+    const path = '/nonexistent/mangayomi/page.jpg';
+    final first = convertForNativeDecoder(path);
+    expect(convertForNativeDecoder(path), same(first));
+    expect(await first, isNull);
+  });
+
   testWidgets('a JPEG the native decoder cannot read becomes a PNG Flutter '
       'decoded (#1071)', (tester) async {
     await tester.runAsync(() async {

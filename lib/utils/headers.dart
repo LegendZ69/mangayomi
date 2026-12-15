@@ -58,12 +58,15 @@ Map<String, String> headers(
     } catch (e, stack) {
       SourceCodeErrors.report(mSource, 'Headers', e, stack);
     }
-    return headers;
+    // Every reader of the source gets this very map, until the app restarts:
+    // a caller that wants more headers builds its own map from it.
+    return Map<String, String>.unmodifiable(headers);
   });
 
   if (mSource.sourceCodeLanguage != SourceCodeLanguage.mihon) return base;
 
-  final headers = Map<String, String>.of(base);
-  headers['user-agent'] = ref.watch(userAgentStateProvider);
-  return headers;
+  return Map<String, String>.unmodifiable({
+    ...base,
+    'user-agent': ref.watch(userAgentStateProvider),
+  });
 }

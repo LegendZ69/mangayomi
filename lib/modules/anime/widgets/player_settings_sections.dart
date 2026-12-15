@@ -46,7 +46,11 @@ class VideoQualitySectionWidget extends StatelessWidget {
             label: isLocal ? localQualityLabel : quality.videoTrack!.title!,
             selected: selected,
             onTap: () {
-              if (currentVideo?.videoTrack?.id == quality.videoTrack?.id) {
+              // A local row is one of mpv's tracks ('1'), never the file path
+              // the episode was opened with; a file with a single track has
+              // nothing to switch to.
+              if (currentVideo?.videoTrack?.id == quality.videoTrack?.id ||
+                  (isLocal && videoQuality.length == 1)) {
                 onDone();
                 return;
               }
@@ -340,56 +344,46 @@ class AppearanceSectionWidget extends ConsumerWidget {
     // With libass, the style below only applies while the switch is on.
     final styleInUse =
         !useLibass || ref.watch(overrideAssSubtitlesStateProvider);
-    // FontSettingWidget/ColorSettingWidget style themselves from the ambient
-    // Theme - they used to open inside their own draggable menu.
-    // Forced dark here so they stay legible against this sheet's dark ground
-    // even when the app itself runs in light mode.
-    return Theme(
-      data: ThemeData.dark(useMaterial3: true),
-      child: Column(
-        children: [
-          if (useLibass) ...[
-            Consumer(
-              builder: (context, ref, _) {
-                final overrideAss = ref.watch(
-                  overrideAssSubtitlesStateProvider,
-                );
-                return Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: ShioriSpace.s16,
-                  ),
-                  child: ShioriSwitchRow(
-                    value: overrideAss,
-                    title: context.l10n.override_ass_subtitles,
-                    subtitle: context.l10n.override_ass_subtitles_info,
-                    onChanged: (val) {
-                      ref
-                          .read(subtitleSettingsStateProvider.notifier)
-                          .setOverrideAss(val);
-                    },
-                  ),
-                );
-              },
-            ),
-            Divider(
-              height: 1,
-              color: Colors.white.withValues(alpha: Alphas.tint),
-            ),
-          ],
-          ExcludeFocus(
-            excluding: !styleInUse,
-            child: IgnorePointer(
-              ignoring: !styleInUse,
-              child: Opacity(
-                opacity: styleInUse ? 1 : Alphas.disabled,
-                child: SubtitleAppearanceWidget(
-                  hasSubtitleTrack: hasSubtitleTrack,
+    // The sheet's own theme, light or dark: the rows take their colours
+    // from context.shiori, which a ThemeData of their own would leave behind.
+    return Column(
+      children: [
+        if (useLibass) ...[
+          Consumer(
+            builder: (context, ref, _) {
+              final overrideAss = ref.watch(overrideAssSubtitlesStateProvider);
+              return Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ShioriSpace.s16,
                 ),
+                child: ShioriSwitchRow(
+                  value: overrideAss,
+                  title: context.l10n.override_ass_subtitles,
+                  subtitle: context.l10n.override_ass_subtitles_info,
+                  onChanged: (val) {
+                    ref
+                        .read(subtitleSettingsStateProvider.notifier)
+                        .setOverrideAss(val);
+                  },
+                ),
+              );
+            },
+          ),
+          Divider(height: 1, color: context.shiori.color.hairline),
+        ],
+        ExcludeFocus(
+          excluding: !styleInUse,
+          child: IgnorePointer(
+            ignoring: !styleInUse,
+            child: Opacity(
+              opacity: styleInUse ? 1 : Alphas.disabled,
+              child: SubtitleAppearanceWidget(
+                hasSubtitleTrack: hasSubtitleTrack,
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

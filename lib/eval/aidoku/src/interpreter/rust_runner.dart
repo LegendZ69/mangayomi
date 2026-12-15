@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:mangayomi/src/rust/aidoku_wasm/host_js.dart' as rust_js;
 import 'package:mangayomi/src/rust/api/aidoku_wasm.dart' as rust;
@@ -181,7 +182,7 @@ class AidokuRustRunner implements AidokuRunner {
   Future<List<Filter>> getSearchFilters() async {
     AidokuLogger.log('RustRunner', 'getSearchFilters: fetching filters');
     final filters = await _rustSource.getFilters();
-    return filters.map(_mapFilter).toList();
+    return filters.map(mapFilter).toList();
   }
 
   @override
@@ -397,7 +398,11 @@ class AidokuRustRunner implements AidokuRunner {
     );
   }
 
-  static Filter _mapFilter(rust.AidokuFilter f) {
+  /// The bridge sends a filter's one string field in [rust.AidokuFilter]'s
+  /// defaultValue: a select's default, a check's name, a text's
+  /// placeholder, a note's text.
+  @visibleForTesting
+  static Filter mapFilter(rust.AidokuFilter f) {
     FilterTypeConfig config;
     switch (f.kind) {
       case 'select':
@@ -412,15 +417,16 @@ class AidokuRustRunner implements AidokuRunner {
         config = FilterTypeSort(options: f.options);
         break;
       case 'check':
-        config = FilterTypeCheck(
-          defaultValue: f.defaultValue == 'true' || f.defaultValue == '1',
-        );
+        config = FilterTypeCheck(name: f.defaultValue);
         break;
       case 'text':
-        config = FilterTypeText();
+        config = FilterTypeText(placeholder: f.defaultValue);
+        break;
+      case 'range':
+        config = const FilterTypeRange();
         break;
       default:
-        config = FilterTypeNote(f.title ?? '');
+        config = FilterTypeNote(f.defaultValue ?? f.title ?? '');
     }
     return Filter(id: f.id, title: f.title, config: config);
   }

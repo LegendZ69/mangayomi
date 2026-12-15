@@ -19,6 +19,58 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/extensions/manga_extensions.dart';
 import 'package:shiori/shiori.dart';
 
+/// The entries of one category tab, or of every category when [categoryId]
+/// is null and [withoutCategories] false, out of the one library stream
+/// (not one Isar watch per tab).
+///
+/// A provider so the list keeps its identity between builds. It is a family
+/// argument of [filteredLibraryMangaProvider], which tells lists apart by
+/// identity: a list made in build() ran the whole filter and sort again on
+/// every rebuild, each tap of a selection included.
+final libraryCategoryEntriesProvider = Provider.autoDispose
+    .family<
+      AsyncValue<List<Manga>>,
+      ({ItemType itemType, int? categoryId, bool withoutCategories})
+    >((ref, tab) {
+      final all = ref.watch(
+        getAllMangaStreamProvider(categoryId: null, itemType: tab.itemType),
+      );
+      return all.whenData((allMangas) {
+        if (tab.withoutCategories) {
+          return allMangas
+              .where((m) => m.categories == null || m.categories!.isEmpty)
+              .toList();
+        }
+        if (tab.categoryId != null) {
+          return allMangas
+              .where((m) => m.categories?.contains(tab.categoryId) ?? false)
+              .toList();
+        }
+        return allMangas;
+      });
+    });
+
+/// [entries], filtered and sorted, in the order [LibraryBody] lays them out:
+/// what acts on "the entries between two covers" has to see them as the grid
+/// does.
+List<Manga> libraryDisplayOrder(
+  List<Manga> entries, {
+  required bool reverse,
+  required int sortType,
+  required Settings settings,
+}) {
+  if (!reverse) return entries;
+  // Reversed, the unread sort still keeps the fully read entries last.
+  if (sortType == 3) {
+    return sortByUnreadCount(
+      entries,
+      unreadCountOf: (manga) => manga.unreadChaptersCount(settings),
+      descending: true,
+    );
+  }
+  return entries.reversed.toList();
+}
+
 /// Displays the library body content for a given category (or uncategorized).
 ///
 /// Uses [filteredLibraryMangaProvider] for cached, optimized filtering
@@ -72,7 +124,6 @@ class LibraryBody extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = l10nLocalizations(context)!;
     final sortType = ref
         .watch(
           sortLibraryMangaStateProvider(itemType: itemType, settings: settings),
@@ -81,24 +132,13 @@ class LibraryBody extends ConsumerWidget {
     final mangaIdsList = ref.watch(mangasListStateProvider);
     final sourceBadge = ref.watch(librarySourceBadgeProvider);
 
-    // Watch the global manga stream and filter by category in-memory,
-    // avoiding N+1 active Isar database stream connections.
-    final allMangaStream = ref.watch(
-      getAllMangaStreamProvider(categoryId: null, itemType: itemType),
+    final mangaStream = ref.watch(
+      libraryCategoryEntriesProvider((
+        itemType: itemType,
+        categoryId: categoryId,
+        withoutCategories: withoutCategories,
+      )),
     );
-    final mangaStream = allMangaStream.whenData((allMangas) {
-      if (withoutCategories) {
-        return allMangas
-            .where((m) => m.categories == null || m.categories!.isEmpty)
-            .toList();
-      }
-      if (categoryId != null) {
-        return allMangas
-            .where((m) => m.categories?.contains(categoryId) ?? false)
-            .toList();
-      }
-      return allMangas;
-    });
 
     return mangaStream.when(
       data: (data) {
@@ -122,38 +162,19 @@ class LibraryBody extends ConsumerWidget {
         );
 
         if (entries.isEmpty) {
-          // A search or a filter that matches nothing is not an empty
-          // library; say which it is.
-          final narrowed = searchQuery.isNotEmpty || data.isNotEmpty;
-          return ShioriEmptyState(
-            icon: narrowed
-                ? Symbols.search_off_rounded
-                : Symbols.collections_bookmark_rounded,
-            title: narrowed ? l10n.no_result : l10n.empty_library,
-            message: narrowed ? null : l10n.empty_library_hint,
-            // An empty library leads somewhere: the sources for this media.
-            actionLabel: narrowed ? null : l10n.browse,
-            onAction: narrowed
-                ? null
-                : () {
-                    ref
-                        .read(browseInitialTabProvider.notifier)
-                        .request(BrowseTab(itemType, BrowseTabKind.sources));
-                    context.go('/browse');
-                  },
+          return LibraryEmptyState(
+            itemType: itemType,
+            searchQuery: searchQuery,
+            hasEntries: data.isNotEmpty,
           );
         }
 
-        final entriesManga = reverse
-            ? sortType == 3
-                  ? sortByUnreadCount(
-                      entries,
-                      unreadCountOf: (manga) =>
-                          manga.unreadChaptersCount(settings),
-                      descending: true,
-                    )
-                  : entries.reversed.toList()
-            : entries;
+        final entriesManga = libraryDisplayOrder(
+          entries,
+          reverse: reverse,
+          sortType: sortType ?? 0,
+          settings: settings,
+        );
         return RefreshIndicator(
           onRefresh: () async {
             await updateLibrary(
@@ -206,6 +227,57 @@ class LibraryBody extends ConsumerWidget {
   }
 }
 
+/// What the library shows when nothing is left to list.
+///
+/// A search or a filter that matches nothing is not an empty library; it
+/// says which it is, and each leads somewhere it can: an empty library to
+/// the sources for this media, a search to global search with the same
+/// words. A filter alone has nowhere better to go than the filter button.
+class LibraryEmptyState extends ConsumerWidget {
+  final ItemType itemType;
+  final String searchQuery;
+
+  /// Whether the library (or the tab) has entries before search and filters.
+  final bool hasEntries;
+
+  const LibraryEmptyState({
+    super.key,
+    required this.itemType,
+    required this.searchQuery,
+    required this.hasEntries,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = l10nLocalizations(context)!;
+    final narrowed = searchQuery.isNotEmpty || hasEntries;
+    final query = searchQuery.trim();
+    if (!narrowed) {
+      return ShioriEmptyState(
+        icon: Symbols.collections_bookmark_rounded,
+        title: l10n.empty_library,
+        message: l10n.empty_library_hint,
+        actionLabel: l10n.browse,
+        onAction: () {
+          ref
+              .read(browseInitialTabProvider.notifier)
+              .request(BrowseTab(itemType, BrowseTabKind.sources));
+          context.go('/browse');
+        },
+      );
+    }
+    return ShioriEmptyState(
+      icon: Symbols.search_off_rounded,
+      title: l10n.no_result,
+      // Pushed, so Back returns to the library with its search intact.
+      actionLabel: query.isEmpty ? null : l10n.search_all_sources,
+      onAction: query.isEmpty
+          ? null
+          : () => context.push('/globalSearch', extra: (query, itemType)),
+    );
+  }
+}
+
 /// Badge showing the number of items in a category tab.
 ///
 /// Uses the cached filtering provider for consistent results without
@@ -245,7 +317,11 @@ class CategoryBadge extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mangas = ref.watch(
-      getAllMangaStreamProvider(categoryId: null, itemType: itemType),
+      libraryCategoryEntriesProvider((
+        itemType: itemType,
+        categoryId: categoryId,
+        withoutCategories: false,
+      )),
     );
     final sortType = ref
         .watch(
@@ -254,10 +330,7 @@ class CategoryBadge extends ConsumerWidget {
         .index;
 
     return mangas.when(
-      data: (allMangas) {
-        final data = allMangas
-            .where((m) => m.categories?.contains(categoryId) ?? false)
-            .toList();
+      data: (data) {
         final filtered = ref.watch(
           filteredLibraryMangaProvider(
             data: data,

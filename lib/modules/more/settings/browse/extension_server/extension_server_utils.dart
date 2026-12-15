@@ -36,7 +36,7 @@ Future<String?> findExtensionServerJavaExecutable(Directory root) async {
   if (await File(preferredPath).exists()) {
     return preferredPath;
   }
-  await for (final entity in root.list(recursive: true, followLinks: false)) {
+  await for (final entity in _listReadable(root)) {
     if (entity is File &&
         path.basename(entity.path).toLowerCase() == executableName) {
       return entity.path;
@@ -46,7 +46,7 @@ Future<String?> findExtensionServerJavaExecutable(Directory root) async {
 }
 
 Future<String?> findExtensionServerJar(Directory root) async {
-  await for (final entity in root.list(recursive: true, followLinks: false)) {
+  await for (final entity in _listReadable(root)) {
     final fileName = path.basename(entity.path);
     if (entity is File &&
         fileName.startsWith(extensionServerJarPrefix) &&
@@ -56,6 +56,14 @@ Future<String?> findExtensionServerJar(Directory root) async {
   }
   return null;
 }
+
+/// Everything under [root], skipping the folders that cannot be read: a
+/// home folder holds some (~/Library on macOS, junctions such as
+/// "Application Data" on Windows), and the first one ended the search with
+/// an error nobody saw. The listing goes on past them.
+Stream<FileSystemEntity> _listReadable(Directory root) => root
+    .list(recursive: true, followLinks: false)
+    .handleError((_) {}, test: (error) => error is FileSystemException);
 
 String? extensionServerAssetNameForCurrentPlatform() {
   final abi = Abi.current();

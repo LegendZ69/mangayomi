@@ -16,6 +16,7 @@ import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/http/hls_proxy.dart';
 import 'package:mangayomi/utils/cryptoaes/js_unpacker.dart';
+import 'package:mangayomi/utils/extensions/others.dart';
 
 class JsUtils {
   late JavascriptRuntime runtime;
@@ -59,7 +60,10 @@ class JsUtils {
       return http
           .post(
             Uri.parse('http://localhost:$cfPort/evaluateJavascriptViaWebview'),
-            headers: {HttpHeaders.contentTypeHeader: 'application/json'},
+            headers: {
+              HttpHeaders.contentTypeHeader: 'application/json',
+              ...webviewBridgeHeaders(),
+            },
             body: jsonEncode({
               'url': args[0]!,
               'headers': (args[1]! as Map).toMapStringString!,
@@ -186,7 +190,6 @@ async function parseEpubChapter(bookName, url, headers, chapterTitle) {
     String method,
     List args,
   ) async {
-    final bookName = args[0] as String;
     final url = args[1] as String;
     final headers = (args[2] as Map?)?.toMapStringString;
     final body = args.length >= 4
@@ -203,22 +206,73 @@ async function parseEpubChapter(bookName, url, headers, chapterTitle) {
         await File(p.join(tmpDirectory.path, ".nomedia")).create();
       }
     }
-    final file = File(p.join(tmpDirectory.path, "$bookName.epub"));
-    if (await file.exists()) {
-      return await file.readAsBytes();
-    }
-
-    var request = http.Request(method, Uri.parse(url));
-    request.headers.addAll(headers ?? {});
-    final future = switch (method) {
-      "GET" => client.get(Uri.parse(url), headers: headers),
-      "POST" => client.post(Uri.parse(url), headers: headers, body: body),
-      "PUT" => client.put(Uri.parse(url), headers: headers, body: body),
-      "DELETE" => client.delete(Uri.parse(url), headers: headers, body: body),
-      _ => client.patch(Uri.parse(url), headers: headers, body: body),
-    };
-    final bytes = (await future).bodyBytes;
-    await file.writeAsBytes(bytes);
-    return bytes;
+    return cachedEpubBytes(tmpDirectory.path, url, () {
+      var request = http.Request(method, Uri.parse(url));
+      request.headers.addAll(headers ?? {});
+      return switch (method) {
+        "GET" => client.get(Uri.parse(url), headers: headers),
+        "POST" => client.post(Uri.parse(url), headers: headers, body: body),
+        "PUT" => client.put(Uri.parse(url), headers: headers, body: body),
+        "DELETE" => client.delete(Uri.parse(url), headers: headers, body: body),
+        _ => client.patch(Uri.parse(url), headers: headers, body: body),
+      };
+    });
   }
+}
+
+/// Where the epub at [url] is kept in [directory] between calls: a book is
+/// read one chapter at a time, and each chapter would otherwise download the
+/// whole book again.
+///
+/// Named after the url rather than the title the source passes: a title can
+/// hold a path separator ("Fate/Zero") or a character Windows does not allow
+/// in a file name, and two sources can have books of the same title.
+@visibleForTesting
+String epubCachePath(String directory, String url) =>
+    p.join(directory, '${keyToMd5(url)}.epub');
+
+/// The epub at [url], from [directory] when an earlier call kept it, otherwise
+/// from [download].
+///
+/// Only an epub is kept. An error page or a Cloudflare challenge used to be
+/// kept too, and every later read of the book failed until the reader cleared
+/// the app's storage.
+@visibleForTesting
+Future<Uint8List> cachedEpubBytes(
+  String directory,
+  String url,
+  Future<http.Response> Function() download,
+) async {
+  final file = File(epubCachePath(directory, url));
+  if (await file.exists()) {
+    return await file.readAsBytes();
+  }
+
+  final response = await download();
+  if (response.statusCode < 200 || response.statusCode >= 300) {
+    throw Exception(
+      'The book could not be downloaded (status code ${response.statusCode})',
+    );
+  }
+  final bytes = response.bodyBytes;
+  // An epub is a zip, and a zip starts with "PK".
+  if (bytes.length > 1 && bytes[0] == 0x50 && bytes[1] == 0x4B) {
+    // Written aside and then renamed, so a write cut short is never taken
+    // for the book. Each call has its own part file, because a source may
+    // ask for several chapters of a book it has not downloaded yet at once.
+    final part = File(
+      '${file.path}.${DateTime.now().microsecondsSinceEpoch}'
+      '${identityHashCode(bytes)}.part',
+    );
+    try {
+      await part.writeAsBytes(bytes);
+      await part.rename(file.path);
+    } catch (_) {
+      // Keeping a copy only saves a download; the book itself is still here.
+      try {
+        if (await part.exists()) await part.delete();
+      } catch (_) {}
+    }
+  }
+  return bytes;
 }

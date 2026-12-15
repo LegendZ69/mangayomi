@@ -37,7 +37,12 @@ mixin TriStateFilterField {
   int getType() => fields.read(settings, itemType);
 
   void setType(int type) {
-    settingsRepository.save(fields.write(settings, itemType, type));
+    // [settings] is the snapshot the sheet was opened with: it takes the new
+    // value so getType() agrees with the state, but only this one field goes
+    // to the stored row. Saving the snapshot itself reverted every setting
+    // changed since the sheet opened.
+    fields.write(settings, itemType, type);
+    settingsRepository.update((s) => fields.write(s, itemType, type));
     state = type;
   }
 }

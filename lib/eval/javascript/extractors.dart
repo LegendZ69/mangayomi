@@ -55,18 +55,14 @@ class JsVideosExtractors {
     runtime.onMessage('sendVidExtractor', (dynamic args) async {
       return (await MBridge.sendVidExtractor(
         args[0],
-        args[1] != null
-            ? jsonEncode((args[1] as Map?).toMapStringString)
-            : null,
+        extractorHeadersArg(args[1]),
         args[2] ?? "",
       )).encodeToJson();
     });
     runtime.onMessage('yourUploadExtractor', (dynamic args) async {
       return (await MBridge.yourUploadExtractor(
         args[0],
-        args[1] != null
-            ? jsonEncode((args[1] as Map?).toMapStringString)
-            : null,
+        extractorHeadersArg(args[1]),
         args[2],
         args[3] ?? "",
       )).encodeToJson();
@@ -86,9 +82,7 @@ class JsVideosExtractors {
     runtime.onMessage('mp4UploadExtractor', (dynamic args) async {
       return (await MBridge.mp4UploadExtractor(
         args[0],
-        args[1] != null
-            ? jsonEncode((args[1] as Map?).toMapStringString)
-            : null,
+        extractorHeadersArg(args[1]),
         args[2] ?? "",
         args[3] ?? "",
       )).encodeToJson();
@@ -153,14 +147,14 @@ async function streamlareExtractor(url, prefix, suffix) {
 async function sendVidExtractor(url, headers, prefix) {
     const result = await sendMessage(
         "sendVidExtractor",
-        JSON.stringify([url, JSON.stringify(headers), prefix])
+        JSON.stringify([url, headers, prefix])
     );
     return JSON.parse(result);
 }
 async function yourUploadExtractor(url, headers, name, prefix) {
     const result = await sendMessage(
         "yourUploadExtractor",
-        JSON.stringify([url, JSON.stringify(headers), name, prefix])
+        JSON.stringify([url, headers, name, prefix])
     );
     return JSON.parse(result);
 }
@@ -188,7 +182,7 @@ async function streamTapeExtractor(url, quality) {
 async function mp4UploadExtractor(url, headers, prefix, suffix) {
     const result = await sendMessage(
         "mp4UploadExtractor",
-        JSON.stringify([url, JSON.stringify(headers), prefix, suffix])
+        JSON.stringify([url, headers, prefix, suffix])
     );
     return JSON.parse(result);
 }
@@ -236,6 +230,18 @@ async function ucFilesExtractor(urls, cookie) {
 }
 ''');
   }
+}
+
+/// The headers a JS source handed an extractor, as the JSON MBridge decodes.
+/// The JS glue used to stringify them before the message was stringified, so
+/// they arrived as a String (the word "null" for a null) and the Map cast
+/// threw. Take a map, or a JSON string a source built itself.
+String? extractorHeadersArg(dynamic headers) {
+  if (headers is Map) return jsonEncode(headers.toMapStringString);
+  if (headers is String && headers.isNotEmpty && headers != 'null') {
+    return headers;
+  }
+  return null;
 }
 
 extension ResponseExtexsion on List<Video> {

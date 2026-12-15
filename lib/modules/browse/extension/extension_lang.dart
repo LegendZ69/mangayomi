@@ -54,7 +54,12 @@ class ExtensionsLang extends ConsumerWidget {
         builder: (context, snapshot) {
           if (!snapshot.hasData) return const ShioriLoading();
           final List<Source> entries = snapshot.data!;
-          final languages = entries.map((e) => e.lang!).toSet().toList();
+          // One row per code whatever its case (one repository's pt-BR is
+          // another's pt-br), as the rows match it; a third-party index's
+          // entry can have none.
+          final languages = {
+            for (final e in entries) (e.lang ?? '').toLowerCase(),
+          }.toList();
           if (languages.isEmpty) {
             return ShioriEmptyState(
               icon: Symbols.translate_rounded,
@@ -75,8 +80,7 @@ class ExtensionsLang extends ConsumerWidget {
                   final now = DateTime.now().millisecondsSinceEpoch;
                   final toUpdate = entries
                       .where(
-                        (source) =>
-                            source.lang!.toLowerCase() == lang.toLowerCase(),
+                        (source) => (source.lang ?? '').toLowerCase() == lang,
                       )
                       .map(
                         (source) => source
@@ -89,7 +93,7 @@ class ExtensionsLang extends ConsumerWidget {
                 value: entries
                     .where(
                       (element) =>
-                          element.lang!.toLowerCase() == lang.toLowerCase() &&
+                          (element.lang ?? '').toLowerCase() == lang &&
                           element.isActive!,
                     )
                     .isNotEmpty,

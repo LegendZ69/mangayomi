@@ -165,6 +165,24 @@ class Settings {
 
   bool? checkForAppUpdates;
 
+  /// GitHub repository slug (`owner/repo`) used for app updates & version history.
+  String? updateRepository;
+
+  /// Branch tracked for latest-commit checks and commit history.
+  String? updateBranch;
+
+  /// Update channel index: 0 = releases, 1 = pre-releases, 2 = latest commits.
+  int? updateChannel;
+
+  /// Commit SHA installed on this device (paired with [installedCommitVersion]).
+  String? installedCommitSha;
+
+  /// Version string associated with [installedCommitSha].
+  String? installedCommitVersion;
+
+  /// Commit SHA dismissed at startup so auto-checks do not repeat the prompt.
+  String? dismissedCommitSha;
+
   bool? checkForExtensionUpdates;
 
   bool? developerMode;
@@ -444,6 +462,10 @@ class Settings {
 
   bool? askDownloadDestination;
 
+  /// The local folder scan puts the series it finds straight in the library
+  /// instead of leaving them in Browse, under Local source. Off when null.
+  bool? autoAddLocalSeriesToLibrary;
+
   bool? appLockEnabled;
 
   int? libraryFilterMangasCompletedType;
@@ -530,9 +552,17 @@ class Settings {
 
   bool? rememberPlayerBrightness;
 
+  bool? rememberPlayerSpeed;
+
   double? playerVolume;
 
   double? playerBrightness;
+
+  // The speed the last episode ended at, kept while rememberPlayerSpeed is on.
+  double? playerSpeed;
+
+  // Seconds the player's controls stay up; null keeps 3 s (4 s on the TV's).
+  int? playerControlsHideDelay;
 
   List<int>? playerVideoFilters;
 
@@ -639,6 +669,12 @@ class Settings {
     this.scaleType = ScaleType.fitScreen,
     this.enableLogs = false,
     this.checkForAppUpdates = true,
+    this.updateRepository,
+    this.updateBranch,
+    this.updateChannel,
+    this.installedCommitSha,
+    this.installedCommitVersion,
+    this.dismissedCommitSha,
     this.checkForExtensionUpdates = true,
     this.backgroundColor = BackgroundColor.black,
     this.personalPageModeList,
@@ -752,6 +788,7 @@ class Settings {
     this.namedLocalFolders,
     this.downloadLocalFolderName,
     this.askDownloadDestination = true,
+    this.autoAddLocalSeriesToLibrary,
     this.appLockEnabled = false,
     this.libraryFilterMangasCompletedType = 0,
     this.libraryFilterAnimeCompletedType = 0,
@@ -805,8 +842,11 @@ class Settings {
     this.doublePageAuto = false,
     this.rememberPlayerVolume = false,
     this.rememberPlayerBrightness = false,
+    this.rememberPlayerSpeed = false,
     this.playerVolume,
     this.playerBrightness,
+    this.playerSpeed,
+    this.playerControlsHideDelay,
     this.playerVideoFilters,
     this.audioDelayMs = 0,
     this.secureScreen = 0,
@@ -870,6 +910,12 @@ class Settings {
     }
     enableLogs = json['enableLogs'];
     checkForAppUpdates = json['checkForAppUpdates'];
+    updateRepository = json['updateRepository'];
+    updateBranch = json['updateBranch'];
+    updateChannel = json['updateChannel'];
+    installedCommitSha = json['installedCommitSha'];
+    installedCommitVersion = json['installedCommitVersion'];
+    dismissedCommitSha = json['dismissedCommitSha'];
     checkForExtensionUpdates = json['checkForExtensionUpdates'];
     developerMode = json['developerMode'] ?? false;
     if (json['cookiesList'] != null) {
@@ -891,7 +937,8 @@ class Settings {
     dateFormat = json['dateFormat'];
     defaultReaderMode = ReaderMode
         .values[json['defaultReaderMode'] ?? ReaderMode.vertical.index];
-    displayType = DisplayType.values[json['displayType']];
+    displayType = DisplayType
+        .values[json['displayType'] ?? DisplayType.compactGrid.index];
     doubleTapAnimationSpeed = json['doubleTapAnimationSpeed'];
     downloadLocation = json['downloadLocation'];
     downloadOnlyOnWifi = json['downloadOnlyOnWifi'];
@@ -902,9 +949,10 @@ class Settings {
     filterScanlatorList = (json['filterScanlatorList'] as List?)
         ?.map((e) => FilterScanlator.fromJson(e))
         .toList();
-    flexColorSchemeBlendLevel = json['flexColorSchemeBlendLevel'] is double
-        ? json['flexColorSchemeBlendLevel']
-        : (json['flexColorSchemeBlendLevel'] as int).toDouble();
+    // Through num: JSON may carry a whole number as an int, and an old row
+    // may carry null, which the int cast threw on and aborted the restore.
+    flexColorSchemeBlendLevel =
+        (json['flexColorSchemeBlendLevel'] as num?)?.toDouble() ?? 10.0;
     appUiScale = (json['appUiScale'] as num?)?.toDouble() ?? 1.0;
     flexSchemeColorIndex = json['flexSchemeColorIndex'];
     id = json['id'];
@@ -985,9 +1033,8 @@ class Settings {
     playerVideoFit = json['playerVideoFit'];
     subtitlesOnByDefault = json['subtitlesOnByDefault'];
     defaultDoubleTapToSkipLength = json['defaultDoubleTapToSkipLength'];
-    defaultPlayBackSpeed = json['defaultPlayBackSpeed'] is double
-        ? json['defaultPlayBackSpeed']
-        : (json['defaultPlayBackSpeed'] as int).toDouble();
+    // Null on rows written before the field existed; readers fall back to 1.0.
+    defaultPlayBackSpeed = (json['defaultPlayBackSpeed'] as num?)?.toDouble();
     fullScreenPlayer = json['fullScreenPlayer'];
     forceLandscapePlayer = json['forceLandscapePlayer'];
     updateProgressAfterReading = json['updateProgressAfterReading'];
@@ -1002,6 +1049,7 @@ class Settings {
     externalBrowser = json['externalBrowser'];
     btServerAddress = json['btServerAddress'];
     btServerPort = json['btServerPort'];
+    fullScreenReader = json['fullScreenReader'];
     customColorFilter = json['customColorFilter'] != null
         ? CustomColorFilter.fromJson(json['customColorFilter'])
         : null;
@@ -1018,6 +1066,7 @@ class Settings {
     appFontFamily = json['appFontFamily'];
     mangaGridSize = json['mangaGridSize'];
     animeGridSize = json['animeGridSize'];
+    novelGridSize = json['novelGridSize'];
     disableSectionType =
         SectionType.values[json['disableSectionType'] ?? SectionType.all.index];
     useLibass = json['useLibass'];
@@ -1147,6 +1196,7 @@ class Settings {
         .toList();
     downloadLocalFolderName = json['downloadLocalFolderName'];
     askDownloadDestination = json['askDownloadDestination'];
+    autoAddLocalSeriesToLibrary = json['autoAddLocalSeriesToLibrary'];
     appLockEnabled = json['appLockEnabled'];
     libraryFilterMangasCompletedType = json['libraryFilterMangasCompletedType'];
     libraryFilterAnimeCompletedType = json['libraryFilterAnimeCompletedType'];
@@ -1200,8 +1250,11 @@ class Settings {
     doublePageAuto = json['doublePageAuto'];
     rememberPlayerVolume = json['rememberPlayerVolume'];
     rememberPlayerBrightness = json['rememberPlayerBrightness'];
-    playerVolume = json['playerVolume'];
-    playerBrightness = json['playerBrightness'];
+    rememberPlayerSpeed = json['rememberPlayerSpeed'];
+    playerVolume = (json['playerVolume'] as num?)?.toDouble();
+    playerBrightness = (json['playerBrightness'] as num?)?.toDouble();
+    playerSpeed = (json['playerSpeed'] as num?)?.toDouble();
+    playerControlsHideDelay = json['playerControlsHideDelay'];
     playerVideoFilters = (json['playerVideoFilters'] as List?)?.cast<int>();
     audioDelayMs = json['audioDelayMs'];
     secureScreen = json['secureScreen'];
@@ -1255,6 +1308,12 @@ class Settings {
         .toList(),
     'enableLogs': enableLogs,
     'checkForAppUpdates': checkForAppUpdates,
+    'updateRepository': updateRepository,
+    'updateBranch': updateBranch,
+    'updateChannel': updateChannel,
+    'installedCommitSha': installedCommitSha,
+    'installedCommitVersion': installedCommitVersion,
+    'dismissedCommitSha': dismissedCommitSha,
     'checkForExtensionUpdates': checkForExtensionUpdates,
     'cookiesList': cookiesList,
     'updateErrorsList': updateErrorsList,
@@ -1353,6 +1412,7 @@ class Settings {
     'appFontFamily': appFontFamily,
     'mangaGridSize': mangaGridSize,
     'animeGridSize': animeGridSize,
+    'novelGridSize': novelGridSize,
     'disableSectionType': disableSectionType.index,
     'useLibass': useLibass,
     'hwdecMode': hwdecMode,
@@ -1430,6 +1490,7 @@ class Settings {
     'namedLocalFolders': namedLocalFolders?.map((e) => e.toJson()).toList(),
     'downloadLocalFolderName': downloadLocalFolderName,
     'askDownloadDestination': askDownloadDestination,
+    'autoAddLocalSeriesToLibrary': autoAddLocalSeriesToLibrary,
     'appLockEnabled': appLockEnabled,
     'libraryFilterMangasCompletedType': libraryFilterMangasCompletedType,
     'libraryFilterAnimeCompletedType': libraryFilterAnimeCompletedType,
@@ -1483,8 +1544,11 @@ class Settings {
     'doublePageAuto': doublePageAuto,
     'rememberPlayerVolume': rememberPlayerVolume,
     'rememberPlayerBrightness': rememberPlayerBrightness,
+    'rememberPlayerSpeed': rememberPlayerSpeed,
     'playerVolume': playerVolume,
     'playerBrightness': playerBrightness,
+    'playerSpeed': playerSpeed,
+    'playerControlsHideDelay': playerControlsHideDelay,
     'playerVideoFilters': playerVideoFilters,
     'audioDelayMs': audioDelayMs,
     'secureScreen': secureScreen,
@@ -1506,6 +1570,68 @@ class Settings {
     'hideNotificationContent': hideNotificationContent,
   };
 }
+
+// Local reader-only settings that make no sense on another device (paths,
+// device-specific proxy/JRE locations). Stripped before upload, and
+// preserved (not overwritten) when applying a pulled settings blob - see
+// SyncEntityApplier._preserveDeviceLocalSettings. Kept with the model so the
+// settings repository can tell such a write from a settings change.
+const deviceLocalSettingsKeys = {
+  'localFolders',
+  'namedLocalFolders',
+  'downloadLocalFolderName',
+  'askDownloadDestination',
+  'androidProxyServer',
+  'jrePath',
+  'extensionServerPath',
+  'updatesLastSeenAt',
+  'libraryLastCategoryIdMangas',
+  'libraryLastCategoryIdAnime',
+  'libraryLastCategoryIdNovel',
+  // What the player last had: a desktop keeps mpv's 0-100 volume there and a
+  // phone its 0-1 system volume, so one is wrong on the other.
+  'playerVolume',
+  'playerBrightness',
+  // Folders picked on this device: another device's path does not exist
+  // here, and downloads or automatic backups would fail against it.
+  'downloadLocation',
+  'autoBackupLocation',
+  // The browsers installed here.
+  'externalBrowser',
+  // Whether this device can lock (a credential, Windows Hello) differs, and
+  // the backup password lives in this device's keychain.
+  'appLockEnabled',
+  'appLockDelayMinutes',
+  'backupEncryptionEnabled',
+  // Captured from this device's WebView with its cookies, which stay here:
+  // Cloudflare ties those cookies to the user agent that solved the check.
+  'userAgent',
+  // Keyed by this device's database ids (series, chapters, categories),
+  // which are not the same rows on another device.
+  'chapterPageIndexList',
+  'sortChapterList',
+  'chapterFilterDownloadedList',
+  'chapterFilterUnreadList',
+  'chapterFilterBookmarkedList',
+  'filterScanlatorList',
+  'personalReaderModeList',
+  'personalPageModeList',
+  'autoScrollPages',
+  'chapterNumberDisplayMangaIds',
+  'updateErrorsList',
+  'downloadQueueOrder',
+  'downloadNewChaptersCategories',
+  'downloadNewChaptersExcludedCategories',
+  // Where this device's torrent server listens: a new port each session, and
+  // another device's port is not this one's server.
+  'btServerAddress',
+  'btServerPort',
+  // Build commit state on this device; another device's installed commit or
+  // dismissed prompt does not belong to this installation.
+  'installedCommitSha',
+  'installedCommitVersion',
+  'dismissedCommitSha',
+};
 
 enum DebandingType { none, cpu, gpu }
 

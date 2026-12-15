@@ -61,7 +61,11 @@ class _ErrorReportsScreenState extends ConsumerState<ErrorReportsScreen> {
               separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (context, index) => _ReportTile(
                 report: reports[index],
-                onReported: () => setState(() {}),
+                // Called once the browser opened, by when the screen may
+                // have been left.
+                onReported: () {
+                  if (mounted) setState(() {});
+                },
               ),
             ),
     );
@@ -121,6 +125,13 @@ class _ReportTile extends StatelessWidget {
           Text(cause),
           const SizedBox(height: ShioriSpace.s12),
         ],
+        if (report.error.trim() != report.summary) ...[
+          SelectableText(
+            report.error.trim(),
+            style: context.shiori.text.meta,
+          ),
+          const SizedBox(height: ShioriSpace.s12),
+        ],
         if (report.stack != null)
           SizedBox(
             width: double.infinity,
@@ -172,17 +183,23 @@ class _ReportTile extends StatelessWidget {
   }
 
   Future<void> _report(BuildContext context) async {
-    CrashReports.markReported(report);
-    onReported();
+    final copied = l10nLocalizations(context)!.error_reports_link_copied;
     final url = buildIssueUrl(
       report,
       appVersion: await appVersionDescription(),
       device: await deviceDescription(),
       logs: recentErrorsText(CrashReports.reports),
     );
-    if (!await ExternalBrowser.open(url.toString())) {
-      await Clipboard.setData(ClipboardData(text: url.toString()));
+    // Marked only once the issue form is open: marked before, a browser that
+    // never opened left the fault "Already reported" for good, with nothing
+    // filed and no way to try again.
+    if (await ExternalBrowser.open(url.toString())) {
+      CrashReports.markReported(report);
+      onReported();
+      return;
     }
+    await Clipboard.setData(ClipboardData(text: url.toString()));
+    botToast(copied, second: 4);
   }
 }
 

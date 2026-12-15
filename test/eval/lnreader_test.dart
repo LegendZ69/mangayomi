@@ -1,3 +1,4 @@
+import 'package:flutter_qjs/flutter_qjs.dart' show JavascriptRuntime;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/eval/lnreader/js_cheerio.dart';
 import 'package:mangayomi/eval/lnreader/service.dart';
@@ -74,6 +75,97 @@ void main() {
       try {
         runtime.dispose();
       } catch (_) {}
+    });
+  });
+
+  // Plugins are the compiled LNReader code and use cheerio's API as
+  // documented; where the shim differed it gave other results, not errors.
+  group('LNReader JsCheerio follows cheerio', () {
+    late JavascriptRuntime runtime;
+    late JsCheerio cheerio;
+
+    setUp(() {
+      runtime = getJavascriptRuntime();
+      cheerio = JsCheerio(runtime)..init();
+      addTearDown(() {
+        cheerio.dispose();
+        try {
+          runtime.dispose();
+        } catch (_) {}
+      });
+    });
+
+    dynamic eval(String code) {
+      final result = runtime.evaluate(code);
+      expect(result.isError, isFalse, reason: result.stringResult);
+      return result.rawResult;
+    }
+
+    const html = '''
+      <ul>
+        <li><a class="chap" href="/c1">One</a></li>
+        <li><a class="chap" href="/c2">Two</a></li>
+        <li><a class="chap" href="/c3">Three</a></li>
+      </ul>
+    ''';
+
+    test('length is a property', () {
+      eval('var \$ = load(${jsonStringEscape(html)});');
+
+      expect(eval('\$(".chap").length'), 3);
+      expect(eval('\$(".none").length === 0'), true);
+      expect(eval('\$(\$(".chap").get(0)).length'), 1);
+    });
+
+    test('map(...).get() is the list of values', () {
+      eval('var \$ = load(${jsonStringEscape(html)});');
+
+      expect(
+        eval('\$(".chap").map((i, el) => \$(el).attr("href")).get().join(",")'),
+        '/c1,/c2,/c3',
+      );
+      expect(eval('\$(".chap").get(-1) instanceof \$.Element'), true);
+    });
+
+    test('callbacks get the element as this', () {
+      eval('''
+        var \$ = load(${jsonStringEscape(html)});
+        var names = [];
+        \$("li").each(function () { names.push(\$(this).find("a").text()); });
+        var kept = \$(".chap").filter(function () {
+          return \$(this).text() !== "Two";
+        }).length;
+      ''');
+
+      expect(eval('names.join(",")'), 'One,Two,Three');
+      expect(eval('kept'), 2);
+    });
+
+    test('a missing element is an empty selection, not a crash', () {
+      eval('var \$ = load(${jsonStringEscape(html)});');
+
+      expect(eval('\$("li").eq(2).next().text()'), '');
+      expect(eval('\$("li").eq(0).prev().length'), 0);
+      expect(eval('\$(".none").first().find("a").length'), 0);
+      expect(eval('\$(".none").last().next().attr("href")'), '');
+      expect(eval('\$("li").eq(0).next().find("a").text()'), 'Two');
+    });
+
+    // Starting the keys from 0 again made a handle from an earlier document
+    // answer for an element of the next one.
+    test('handles of an earlier document never point into a later one', () {
+      eval('''
+        var \$a = load("<h1>Novel</h1><p>Summary</p>");
+        var heading = \$a("h1");
+        var \$pages = load("<div>" + "<i>x</i>".repeat(6000) + "</div>");
+        \$pages("i");
+        var \$b = load("<h1>Chapter page</h1>");
+        var later = \$b("h1").text();
+      ''');
+
+      expect(eval('later'), 'Chapter page');
+      expect(eval('heading.text()'), isNot('Chapter page'));
+      expect(eval('\$a("h1").text()'), isNot('Chapter page'));
     });
   });
 
@@ -378,6 +470,241 @@ void main() {
         service.dispose();
       },
     );
+  });
+
+  LNReaderExtensionService serviceFor(String sourceCode) {
+    final service = LNReaderExtensionService(
+      Source()
+        ..id = 2024
+        ..name = 'FixtureNovels'
+        ..baseUrl = 'https://novels.example'
+        ..sourceCodeLanguage = SourceCodeLanguage.lnreader
+        ..sourceCode = sourceCode,
+    );
+    addTearDown(service.dispose);
+    return service;
+  }
+
+  // Every failure used to be answered with the call's default, so being
+  // offline, a blocked site, an exception in the plugin and a plugin that
+  // never loaded were all "No results", or "a novel with no path".
+  group('LNReaderExtensionService failures reach the reader', () {
+    test('a plugin that fails to load says so', () async {
+      final service = serviceFor('''
+        throw new Error("dayjs.extend is not a function");
+        exports.default = { popularNovels: async () => [] };
+      ''');
+
+      await expectLater(
+        service.getPopular(1),
+        throwsA(
+          predicate(
+            (e) =>
+                '$e'.contains('FixtureNovels') &&
+                '$e'.contains('loading the plugin') &&
+                '$e'.contains('dayjs.extend is not a function'),
+          ),
+        ),
+      );
+    });
+
+    test('an error in a listing is not an empty listing', () async {
+      final service = serviceFor('''
+        exports.default = {
+          popularNovels: async () => { throw new Error("boom"); },
+          searchNovels: async () => { throw new Error("blocked"); }
+        };
+      ''');
+
+      for (final (call, said) in [
+        (() => service.getPopular(1), 'boom'),
+        (() => service.getLatestUpdates(1), 'boom'),
+        (() => service.search('query', 1, []), 'blocked'),
+      ]) {
+        await expectLater(
+          call(),
+          throwsA(
+            predicate(
+              (e) => '$e'.contains('FixtureNovels') && '$e'.contains(said),
+            ),
+          ),
+        );
+      }
+    });
+
+    test('an error opening a novel is not a novel with no path', () async {
+      final service = serviceFor('''
+        exports.default = {
+          parseNovel: async () => { throw new Error("offline"); }
+        };
+      ''');
+
+      await expectLater(
+        service.getDetail('/novel/1'),
+        throwsA(
+          predicate(
+            (e) =>
+                '$e'.contains('FixtureNovels') &&
+                '$e'.contains('offline') &&
+                !'$e'.contains('no path'),
+          ),
+        ),
+      );
+    });
+
+    test('a plugin that answers nothing still gives an empty page', () async {
+      final service = serviceFor('''
+        exports.default = { popularNovels: async () => undefined };
+      ''');
+
+      final page = await service.getPopular(1);
+
+      expect(page.list, isEmpty);
+    });
+
+    test('a failed chapter page is not the last page', () async {
+      final service = serviceFor('''
+        exports.default = {
+          parseNovel: async (url) => ({
+            name: "Paged",
+            path: url,
+            totalPages: 3,
+            chapters: [{ name: "Chapter 1", path: "/c1" }]
+          }),
+          parsePage: async (path, page) => {
+            if (page === "3") throw new Error("HTTP 503");
+            return { chapters: [{ name: "Chapter " + page, path: "/c" + page }] };
+          }
+        };
+      ''');
+
+      await expectLater(
+        service.getDetail('/novel/1'),
+        throwsA(predicate((e) => '$e'.contains('HTTP 503'))),
+      );
+    });
+
+    test('without a page count, a failing page ends the walk', () async {
+      final service = serviceFor('''
+        exports.default = {
+          parseNovel: async (url) => ({ name: "Walked", path: url }),
+          parsePage: async (path, page) => {
+            if (page === "3") throw new Error("HTTP 404");
+            return {
+              chapters: [1, 2, 3, 4, 5].map((n) => ({
+                name: "Chapter " + page + "." + n,
+                path: "/c" + page + "-" + n
+              }))
+            };
+          }
+        };
+      ''');
+
+      final manga = await service.getDetail('/novel/1');
+
+      expect(manga.chapters, hasLength(10));
+      expect(manga.chapters!.first.name, 'Chapter 2.5');
+      expect(manga.chapters!.last.name, 'Chapter 1.1');
+    });
+
+    test('a plugin with no parsePage keeps the chapters it listed', () async {
+      final service = serviceFor('''
+        exports.default = {
+          parseNovel: async (url) => ({
+            name: "Whole",
+            path: url,
+            totalPages: 3,
+            chapters: [{ name: "Chapter 1", path: "/c1" }]
+          })
+        };
+      ''');
+
+      final manga = await service.getDetail('/novel/1');
+
+      expect(manga.chapters!.single.name, 'Chapter 1');
+    });
+  });
+
+  group('LNReaderExtensionService listings end', () {
+    // The plugin API has no "has next page": an empty page is the end. Always
+    // answering true left "Load more" up for good.
+    test('an empty page has no next page, a filled one has', () async {
+      final service = serviceFor('''
+        const novels = (page) => page > 2
+          ? []
+          : [{ name: "Novel " + page, path: "/novel/" + page }];
+        exports.default = {
+          popularNovels: async (page) => novels(page),
+          searchNovels: async (query, page) => novels(page)
+        };
+      ''');
+
+      expect((await service.getPopular(2)).hasNextPage, isTrue);
+      expect((await service.getPopular(3)).hasNextPage, isFalse);
+      expect((await service.getLatestUpdates(2)).hasNextPage, isTrue);
+      expect((await service.getLatestUpdates(3)).hasNextPage, isFalse);
+      expect((await service.search('q', 2, [])).hasNextPage, isTrue);
+      expect((await service.search('q', 3, [])).hasNextPage, isFalse);
+    });
+  });
+
+  // One page after another, a long novel took longer than the caller waits
+  // for the worker (40 s), so it could never be opened.
+  group('LNReaderExtensionService chapter pages', () {
+    const slowPages = '''
+      let inFlight = 0;
+      let mostInFlight = 0;
+      const lastPage = LAST_PAGE;
+      exports.default = {
+        mostInFlight: () => mostInFlight,
+        parseNovel: async (url) => ({
+          name: "Long",
+          path: url,
+          totalPages: 9,
+          chapters: [{ name: "Chapter 1", path: "/c1" }]
+        }),
+        parsePage: (path, page) => new Promise((resolve) => {
+          inFlight++;
+          mostInFlight = Math.max(mostInFlight, inFlight);
+          // Later pages answer first, so order has to come from the page
+          // number and not from who answered first.
+          setTimeout(() => {
+            inFlight--;
+            resolve({
+              chapters: Number(page) > lastPage
+                ? []
+                : [{ name: "Chapter " + page, path: "/c" + page }]
+            });
+          }, 100 - Number(page) * 10);
+        })
+      };
+    ''';
+
+    test('are asked for a few at a time and kept in order', () async {
+      final service = serviceFor(slowPages.replaceFirst('LAST_PAGE', '9'));
+
+      final manga = await service.getDetail('/novel/1');
+
+      expect(manga.chapters!.map((c) => c.name), [
+        for (var page = 9; page >= 1; page--) 'Chapter $page',
+      ]);
+      final mostInFlight = service.runtime
+          .evaluate('extension.mostInFlight()')
+          .rawResult;
+      expect(mostInFlight, 4);
+    });
+
+    test('stop at the first empty page', () async {
+      final service = serviceFor(slowPages.replaceFirst('LAST_PAGE', '3'));
+
+      final manga = await service.getDetail('/novel/1');
+
+      expect(manga.chapters!.map((c) => c.name), [
+        'Chapter 3',
+        'Chapter 2',
+        'Chapter 1',
+      ]);
+    });
   });
 }
 

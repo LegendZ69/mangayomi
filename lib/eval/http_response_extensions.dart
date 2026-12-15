@@ -5,11 +5,40 @@
 // maps. Pure data mapping, so unlike the rest of that glue - which differs
 // per backend in argument order and client-caching strategy - this part is
 // safe to share.
+import 'dart:convert';
+
 import 'package:http/http.dart';
+
+final _charsetPattern = RegExp(
+  r'charset\s*=\s*"?([^";\s]+)',
+  caseSensitive: false,
+);
+
+/// [response]'s body as text. package:http's `body` falls back to Latin-1
+/// whenever Content-Type names no charset (JSON aside), so a UTF-8 page that
+/// leaves it out reached the extension as mojibake - and the extension only
+/// gets this string, never the bytes. A charset the header names and Dart
+/// knows still wins; otherwise UTF-8, then Latin-1 for bytes that aren't.
+String decodeResponseBody(Response response) {
+  String? contentType;
+  for (final entry in response.headers.entries) {
+    if (entry.key.toLowerCase() == 'content-type') contentType = entry.value;
+  }
+  final charset = contentType == null
+      ? null
+      : _charsetPattern.firstMatch(contentType)?.group(1);
+  final named = charset == null ? null : Encoding.getByName(charset);
+  if (named != null) return named.decode(response.bodyBytes);
+  try {
+    return utf8.decode(response.bodyBytes);
+  } on FormatException {
+    return latin1.decode(response.bodyBytes);
+  }
+}
 
 extension ResponseExtexsion on Response {
   Map<String, dynamic> toJson() => {
-    'body': body,
+    'body': decodeResponseBody(this),
     'headers': headers,
     'isRedirect': isRedirect,
     'persistentConnection': persistentConnection,

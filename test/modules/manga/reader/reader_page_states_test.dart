@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/l10n/l10n_delegates.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/reader_page_states.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:shiori/shiori.dart';
 
 void main() {
@@ -50,6 +51,36 @@ void main() {
       ),
       findsWidgets,
     );
+    await tester.tap(find.text(l10n.retry));
+    expect(retried, isTrue);
+    // No cause known, no line added: the card is the title and Retry.
+    expect(
+      find.descendant(
+        of: find.byType(ReaderPageError),
+        matching: find.byType(Text),
+      ),
+      findsNWidgets(2),
+    );
+  });
+
+  testWidgets('a failed page says why, when the loader knew', (tester) async {
+    var retried = false;
+    await pump(
+      tester,
+      ReaderPageError(
+        onRetry: () => retried = true,
+        failure: classifyImageFailure(
+          Uri.parse('http://127.0.0.1:53211/image/token'),
+          status: 404,
+          body: 'Image not found',
+        ),
+      ),
+    );
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ReaderPageError)),
+    )!;
+    expect(find.text(l10n.image_loading_error), findsOneWidget);
+    expect(find.text(l10n.image_error_server_restarted), findsOneWidget);
     await tester.tap(find.text(l10n.retry));
     expect(retried, isTrue);
   });

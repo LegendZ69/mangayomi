@@ -122,6 +122,7 @@ Future<void> deleteSourceLibrary(
         chapter.manga.value = manga;
         await chapter.deleteDownloadedFiles();
       }
+      await cleanupEmptyDownloadDirectoryForManga(manga);
     }
   }
   await mangaRepository.deleteLibrarySourceGroup(
@@ -130,41 +131,6 @@ Future<void> deleteSourceLibrary(
     keepHistory: keepHistory,
     keepDownloads: keepDownloads,
   );
-}
-
-// Groups items into clusters of 2+ using union-find, joining any pair that
-// `matches` reports as equivalent (so equivalence doesn't need to be
-// transitive across the whole set — A~B and B~C is enough to cluster A,B,C
-// together even if A and C alone wouldn't match).
-List<List<T>> _clusterByPairwiseMatch<T>(
-  List<T> items,
-  bool Function(T a, T b) matches,
-) {
-  final n = items.length;
-  final parent = List.generate(n, (i) => i);
-  int find(int x) {
-    while (parent[x] != x) {
-      parent[x] = parent[parent[x]];
-      x = parent[x];
-    }
-    return x;
-  }
-
-  void union(int x, int y) {
-    final rx = find(x), ry = find(y);
-    if (rx != ry) parent[rx] = ry;
-  }
-
-  for (var i = 0; i < n; i++) {
-    for (var j = i + 1; j < n; j++) {
-      if (matches(items[i], items[j])) union(i, j);
-    }
-  }
-  final clusters = <int, List<T>>{};
-  for (var i = 0; i < n; i++) {
-    clusters.putIfAbsent(find(i), () => []).add(items[i]);
-  }
-  return clusters.values.where((g) => g.length > 1).toList();
 }
 
 class DuplicateMangaCluster {
@@ -176,17 +142,23 @@ class DuplicateMangaCluster {
 String _normalizeMangaTitle(String name) =>
     name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
-bool _looksLikeSameManga(Manga a, Manga b) {
-  final ta = _normalizeMangaTitle(a.name ?? '');
-  final tb = _normalizeMangaTitle(b.name ?? '');
-  return ta.isNotEmpty && ta == tb;
-}
-
+/// Series of [mangaList] whose titles are the same once case, spacing and
+/// punctuation are set aside, in clusters of 2 or more, in library order.
+///
+/// Grouped by that title in one pass: comparing every pair normalised both
+/// titles each time, millions of times for a source of a few thousand series,
+/// and froze the app with nothing on screen.
 List<DuplicateMangaCluster> findDuplicateMangaClusters(List<Manga> mangaList) {
-  return _clusterByPairwiseMatch(
-    mangaList,
-    _looksLikeSameManga,
-  ).map(DuplicateMangaCluster.new).toList();
+  final byTitle = <String, List<Manga>>{};
+  for (final manga in mangaList) {
+    final title = _normalizeMangaTitle(manga.name ?? '');
+    if (title.isEmpty) continue;
+    byTitle.putIfAbsent(title, () => []).add(manga);
+  }
+  return byTitle.values
+      .where((g) => g.length > 1)
+      .map(DuplicateMangaCluster.new)
+      .toList();
 }
 
 class MergeMangaPreview {

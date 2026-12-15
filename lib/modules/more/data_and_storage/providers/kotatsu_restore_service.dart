@@ -73,8 +73,9 @@ class KotatsuRestoreService {
         downloadRepository.clearSync();
         historyRepository.clearSync();
         updateRepository.clearSync();
+        // Not the tracker logins: they are not the library's, and a Kotatsu
+        // backup has none to put back.
         trackRepository.clearSync();
-        trackRepository.clearPreferencesSync();
       });
       invalidateCommonRestoreState(ref);
     } catch (e) {

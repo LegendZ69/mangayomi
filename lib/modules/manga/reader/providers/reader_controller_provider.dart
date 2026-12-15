@@ -43,6 +43,33 @@ BoxFit getBoxFit(ScaleType scaleType) {
   };
 }
 
+/// The unread chapters of [chapters] that are [chapter] again: the same
+/// season and exact number, from any scanlator.
+///
+/// Compared by identity key, not the sort key, which truncates 12.5 to 12
+/// and puts every chapter without a number at 0, so finishing "Prologue"
+/// would mark "Special" and "Epilogue" read. A chapter without a number has
+/// no duplicates.
+List<Chapter> unreadDuplicatesOf(
+  String mangaName,
+  Chapter chapter,
+  Iterable<Chapter> chapters,
+) {
+  final recognition = ChapterRecognition();
+  final key = recognition.chapterIdentityKey(mangaName, chapter.name ?? '');
+  if (key == null) return [];
+  final scanlator = chapter.scanlator ?? '';
+  return [
+    for (final c in chapters)
+      if (c.id != chapter.id &&
+          !(c.isRead ?? false) &&
+          c.name != null &&
+          ((c.scanlator ?? '') != scanlator || c.name == chapter.name) &&
+          recognition.chapterIdentityKey(mangaName, c.name!) == key)
+        c,
+  ];
+}
+
 @riverpod
 class ReaderController extends _$ReaderController
     with ChapterControllerMixin, ChapterReaderSettingsMixin {
@@ -173,36 +200,31 @@ class ReaderController extends _$ReaderController
         if (isRead && autoReadDuplChap) {
           final manga = chapter.manga.value;
           if (manga != null) {
-            final chapterNumber = ChapterRecognition().parseChapterNumber(
+            for (final c in unreadDuplicatesOf(
               manga.name!,
-              chapter.name!,
-            );
-            for (final c in manga.chapters) {
-              if (c.id == chapter.id || (c.isRead ?? false)) continue;
-              final n = ChapterRecognition().parseChapterNumber(
-                manga.name!,
-                c.name!,
-              );
-              if (n == chapterNumber) {
-                c.isRead = true;
-                c.lastPageRead = '1';
-                c.updatedAt = now;
-                siblings.add(c);
-              }
+              chapter,
+              manga.chapters,
+            )) {
+              c.isRead = true;
+              c.lastPageRead = '1';
+              c.updatedAt = now;
+              siblings.add(c);
             }
           }
         }
         final chap = chapter;
         chapterRepository.writeTransaction(() {
+          // The page index stays on this device (deviceLocalSettingsKeys), so
+          // it leaves updatedAt alone: stamping it would make this device's
+          // settings win the next sync.
           settingsRepository.putSync(
-            getIsarSetting()
-              ..chapterPageIndexList = chapterPageIndexs
-              ..updatedAt = now,
+            getIsarSetting()..chapterPageIndexList = chapterPageIndexs,
           );
           chap.isRead = isRead;
           chap.lastPageRead = isRead ? '1' : (newIndex + 1).toString();
           chap.updatedAt = now;
-          chapterRepository.putSync(chap);
+          // With the bookmark as stored, set meanwhile from elsewhere.
+          chapterRepository.putProgressSync(chap);
           if (siblings.isNotEmpty) chapterRepository.putAllSync(siblings);
         });
         onSettingsMutated();

@@ -14,11 +14,17 @@ class _ValueNotifier<T> extends riverpod.Notifier<T> {
 }
 
 /// Returns a NotifierProvider for the given value creator.
+///
+/// A provider made per widget instance wants [isAutoDispose]: the container
+/// keeps a provider's element for as long as the app runs otherwise, long
+/// after the only reference to the provider went with the widget.
 // ignore: non_constant_identifier_names
 riverpod.NotifierProvider<_ValueNotifier<T>, T> StateProvider<T>(
-  T Function() create,
-) {
+  T Function() create, {
+  bool isAutoDispose = false,
+}) {
   return riverpod.NotifierProvider<_ValueNotifier<T>, T>(
     () => _ValueNotifier<T>(create()),
+    isAutoDispose: isAutoDispose,
   );
 }

@@ -176,7 +176,16 @@ class _CreateExtensionState extends State<CreateExtension> {
                           _iconUrl.isNotEmpty) {
                         try {
                           if (_isEditMode) {
-                            final source = widget.editSource!
+                            // The row as it is now, with only what this page
+                            // edits changed: the copy it was opened with can
+                            // predate code saved in the editor since, which
+                            // saving it whole wrote back.
+                            final source =
+                                sourceRepository.getById(
+                                  widget.editSource!.id!,
+                                ) ??
+                                widget.editSource!;
+                            source
                               ..baseUrl = _baseUrl
                               ..apiUrl = _apiUrl
                               ..iconUrl = _iconUrl

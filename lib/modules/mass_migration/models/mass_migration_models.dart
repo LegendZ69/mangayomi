@@ -97,26 +97,32 @@ List<MassMigrationSourceGroup> buildMassMigrationSourceGroups({
   final libraryItems =
       selectedMangas ?? mangaRepository.getFavoritesByItemType(itemType);
 
+  // Keyed like librarySourceGroups: multi-language extensions install one
+  // source per language under the same name, and a group must hold exactly
+  // one of them, or migrating "MangaDex (en)" would move the French series too.
   final grouped = <String, List<Manga>>{};
   for (final manga in libraryItems) {
     final sourceName = (manga.source ?? '').trim();
     if (sourceName.isEmpty) continue;
-    grouped.putIfAbsent(sourceName, () => []).add(manga);
+    grouped
+        .putIfAbsent('${manga.sourceId}|$sourceName|${manga.lang}', () => [])
+        .add(manga);
   }
 
-  final groups = grouped.entries.map((entry) {
-    final items = [...entry.value]
+  final groups = grouped.values.map((groupItems) {
+    final items = [...groupItems]
       ..sort(
         (left, right) => (left.name ?? '').toLowerCase().compareTo(
           (right.name ?? '').toLowerCase(),
         ),
       );
+    // Every item shares the key, so the first one speaks for the group.
     final first = items.first;
     final source = first.sourceId != null
         ? sourceRepository.getById(first.sourceId!)
         : sourceRepository.findByNameAndLang(first.source, first.lang);
     return MassMigrationSourceGroup(
-      sourceName: entry.key,
+      sourceName: first.source!.trim(),
       source: source,
       lang: first.lang,
       sourceId: first.sourceId,
@@ -136,6 +142,8 @@ List<MassMigrationSourceGroup> buildMassMigrationSourceGroups({
       right.sourceName.toLowerCase(),
     );
     if (nameCompare != 0) return nameCompare;
+    final langCompare = (left.lang ?? '').compareTo(right.lang ?? '');
+    if (langCompare != 0) return langCompare;
     return right.count.compareTo(left.count);
   });
 

@@ -50,7 +50,11 @@ class JsUnpacker {
           match,
         ) {
           final word = match.group(0)!;
-          final unbased = symtab[unbaser.unbase(word)];
+          // A word outside the table is left as it is rather than throwing.
+          final index = unbaser.unbase(word);
+          final unbased = index >= 0 && index < symtab.length
+              ? symtab[index]
+              : '';
           return unbased.isEmpty ? word : unbased;
         });
         yield unpackedPayload;
@@ -68,22 +72,26 @@ class Unbaser {
     95: " !\"#\$%&\\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
   };
 
+  // The packer uses the word count as radix below 62, so any base up to 62 is
+  // a prefix of the 62 character alphabet, not only the 52 and 54 listed.
+  late final Map<String, int> _dict = (_alphabet[base > 62 ? 95 : 62]!)
+      .split('')
+      .asMap()
+      .map((index, c) => MapEntry(c, index));
+
   Unbaser(this.base);
 
   int unbase(String value) {
     if (base >= 2 && base <= 36) {
       return int.tryParse(value, radix: base) ?? 0;
     } else {
-      final dict = _alphabet[base]
-          ?.split('')
-          .asMap()
-          .map((index, c) => MapEntry(c, index));
+      final dict = _dict;
       var returnVal = 0;
 
       final valArray = value.runes.toList().reversed.toList();
       for (var i = 0; i < valArray.length; i++) {
         final cipher = String.fromCharCode(valArray[i]);
-        returnVal += pow(base, i).toInt() * (dict?[cipher] ?? 0).toInt();
+        returnVal += pow(base, i).toInt() * (dict[cipher] ?? 0);
       }
       return returnVal;
     }

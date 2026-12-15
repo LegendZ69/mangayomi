@@ -1,4 +1,5 @@
 // ignore_for_file: depend_on_referenced_packages
+import 'dart:ffi' show IntPtr, sizeOf;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -32,6 +33,19 @@ String? linuxDocumentsFallbackPath(Map<String, String> environment) {
   final home = environment['HOME']?.trim();
   return home == null || home.isEmpty ? null : home;
 }
+
+/// How large the database may grow, in MiB.
+///
+/// Isar stops at 1024 unless told otherwise, and a full database refuses
+/// every write, the small ones too: reading progress, history and settings
+/// silently stop being saved. A large local library gets there, because each
+/// local series keeps its cover in its row. The size is only address space
+/// set aside for the file's map, so it is raised where that is plentiful. A
+/// 32-bit process and iOS may not have room for a larger map, which would
+/// keep the database from opening at all: they keep Isar's own limit.
+@visibleForTesting
+int databaseMaxSizeMiB({required bool is64Bit, required bool isIOS}) =>
+    is64Bit && !isIOS ? 8192 : Isar.defaultMaxSizeMiB;
 
 class StorageProvider {
   static final StorageProvider _instance = StorageProvider._internal();
@@ -176,27 +190,62 @@ class StorageProvider {
     return directory;
   }
 
-  Future<Directory?> getMangaMainDirectory(
-    Chapter chapter, {
+  Future<Directory?> getDownloadsTypeDirectory(
+    ItemType itemType, {
     Settings? settings,
   }) async {
-    final manga = chapter.manga.value!;
-    final itemType = chapter.manga.value!.itemType;
     final itemTypePath = itemType == ItemType.manga
         ? "Manga"
         : itemType == ItemType.anime
         ? "Anime"
         : "Novel";
     final dir = await getDirectory(settings: settings);
+    if (dir == null) return null;
+    return Directory(path.join(dir.path, 'downloads', itemTypePath));
+  }
+
+  Future<Directory?> getMangaMainDirectoryForManga(
+    Manga manga, {
+    Settings? settings,
+  }) async {
+    final source = manga.source;
+    final lang = manga.lang;
+    final name = manga.name;
+    if (source == null || lang == null || name == null) return null;
+    final typeDirectory = await getDownloadsTypeDirectory(
+      manga.itemType,
+      settings: settings,
+    );
+    if (typeDirectory == null) return null;
     return Directory(
       path.join(
-        dir!.path,
-        'downloads',
-        itemTypePath,
-        '${manga.source} (${manga.lang!.toUpperCase()})',
-        manga.name!.replaceForbiddenCharacters('_'),
+        _sourceDirectory(typeDirectory.path, '$source (${lang.toUpperCase()})'),
+        name.replaceForbiddenCharacters('_').asFolderName,
       ),
     );
+  }
+
+  Future<Directory?> getMangaMainDirectory(
+    Chapter chapter, {
+    Settings? settings,
+  }) async {
+    return getMangaMainDirectoryForManga(
+      chapter.manga.value!,
+      settings: settings,
+    );
+  }
+
+  /// The folder of the source named [source] inside [typeDirectory].
+  ///
+  /// A source's name is used as it is: sanitising it now would move the
+  /// folder of every source with a `:` or a `/` in its name and orphan what
+  /// was downloaded from it. One that leads out of [typeDirectory] (`../x`,
+  /// `/x`) is the exception, and only that one is sanitised.
+  String _sourceDirectory(String typeDirectory, String source) {
+    final directory = path.join(typeDirectory, source);
+    return path.isWithin(typeDirectory, directory)
+        ? directory
+        : path.join(typeDirectory, source.replaceForbiddenCharacters('_'));
   }
 
   Future<Directory?> getMangaChapterDirectory(
@@ -210,7 +259,10 @@ class StorageProvider {
     return Directory(
       path.join(
         basedir!.path,
-        scanlator + chapter.name!.replaceForbiddenCharacters('_').trim(),
+        // Never the series folder itself or the one above it, which is what
+        // a blank, "." or ".." name made it: this folder is deleted whole.
+        (scanlator + chapter.name!.replaceForbiddenCharacters('_').trim())
+            .asFolderName,
       ),
     );
   }
@@ -310,7 +362,15 @@ class StorageProvider {
     }
   }
 
-  Future<Isar> initDB(String? path, {bool inspector = false}) async {
+  /// Opens the database. [startupTasks] seeds a new database and marks every
+  /// logged-in tracker as due a token refresh, which the launch then clears;
+  /// a worker isolate opening the same database later passes false, or it
+  /// would set that flag again mid-session with nothing left to clear it.
+  Future<Isar> initDB(
+    String? path, {
+    bool inspector = false,
+    bool startupTasks = true,
+  }) async {
     Directory? dir;
     if (path == null) {
       dir = await getDatabaseDirectory();
@@ -340,28 +400,33 @@ class StorageProvider {
       ],
       directory: dir!.path,
       name: "mangayomiDb",
+      maxSizeMiB: databaseMaxSizeMiB(
+        is64Bit: sizeOf<IntPtr>() == 8,
+        isIOS: Platform.isIOS,
+      ),
       inspector: inspector,
     );
-    try {
+    if (!startupTasks) return isar;
+    // What only a new database gets, in one transaction. The default player
+    // button used to be put back whenever there was none, so deleting every
+    // button was undone at the next launch.
+    Future<void> seedNewDatabase() async {
       final settings = await isar.settings.get(227);
-      if (settings == null) {
+      if (settings != null) return;
+      await isar.writeTxn(() async {
         // TV defaults to dark on first run (a fresh library). Only the
         // initial Settings row is seeded, so switching to light later sticks.
-        await isar.writeTxn(
-          () async => isar.settings.put(Settings()..themeIsDark = isTv),
-        );
-      }
+        await isar.settings.put(Settings()..themeIsDark = isTv);
+        await isar.customButtons.put(_defaultCustomButton());
+      });
+    }
+
+    try {
+      await seedNewDatabase();
     } catch (_) {
       if (await requestPermission()) {
         try {
-          final settings = await isar.settings.get(227);
-          if (settings == null) {
-            // TV defaults to dark on first run (a fresh library). Only the
-            // initial Settings row is seeded, so switching to light later sticks.
-            await isar.writeTxn(
-              () async => isar.settings.put(Settings()..themeIsDark = isTv),
-            );
-          }
+          await seedNewDatabase();
         } catch (e) {
           if (kDebugMode) {
             debugPrint("Failed after retry with permission: $e");
@@ -386,19 +451,15 @@ class StorageProvider {
       );
     }
 
-    final customButton = await isar.customButtons
-        .filter()
-        .idIsNotNull()
-        .findFirst();
-    if (customButton == null) {
-      await isar.writeTxn(
-        () => isar.customButtons.put(
-          CustomButton(
-            title: "+85 s",
-            codePress: """local intro_length = mp.get_property_native("user-data/current-anime/intro-length")
+    return isar;
+  }
+
+  CustomButton _defaultCustomButton() => CustomButton(
+    title: "+85 s",
+    codePress: """local intro_length = mp.get_property_native("user-data/current-anime/intro-length")
 aniyomi.right_seek_by(intro_length)""",
-            codeLongPress: """aniyomi.int_picker("Change intro length", "%ds", 0, 255, 1, "user-data/current-anime/intro-length")""",
-            codeStartup: """function update_button(_, length)
+    codeLongPress: """aniyomi.int_picker("Change intro length", "%ds", 0, 255, 1, "user-data/current-anime/intro-length")""",
+    codeStartup: """function update_button(_, length)
   if length ~= nil then
     if length == 0 then
 	  aniyomi.hide_button()
@@ -413,15 +474,9 @@ end
 if \$isPrimary then
   mp.observe_property("user-data/current-anime/intro-length", "number", update_button)
 end""",
-            isFavourite: true,
-            pos: 0,
-          ),
-        ),
-      );
-    }
-
-    return isar;
-  }
+    isFavourite: true,
+    pos: 0,
+  );
 }
 
 /// Whether [permission] is granted, asking for it when it is not.

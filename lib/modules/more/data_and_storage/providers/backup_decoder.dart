@@ -15,11 +15,10 @@ import 'package:mangayomi/services/backup_password_storage.dart';
 /// prompts the user - retrying on a wrong password until it succeeds or the
 /// user cancels.
 ///
-/// On success, if the backup embeds an encryption password (see
-/// `backup.dart`), persists it locally so future backups/restores on this
-/// device don't need it retyped - mirroring how every other part of a
-/// restored backup overwrites the local settings, just kept out of the
-/// generic Settings JSON round-trip (see backup_password_fallback.dart).
+/// The password the backup embeds is not stored here: decoding is also the
+/// preview, before the user has chosen to restore anything, and storing it
+/// then made every later backup use an older backup's password after a
+/// cancelled or merged restore. See [persistEmbeddedBackupPassword].
 ///
 /// Public so the restore UI can decode+preview a mangayomi-format backup
 /// (merge/replace choice, category/source conflicts) before committing to
@@ -58,11 +57,6 @@ Future<Map<String, dynamic>> decodeMangayomiBackup(
           stream.close();
         }
       });
-
-      final embeddedPassword = backup['backupEncryptionPassword'] as String?;
-      if (embeddedPassword != null && context.mounted) {
-        await persistResolvedPassword(embeddedPassword, context);
-      }
       return backup;
     } catch (error) {
       if (!isBackupPasswordError(error, triedPassword: passwordToTry != null)) {
@@ -87,6 +81,23 @@ Future<Map<String, dynamic>> decodeMangayomiBackup(
       passwordToTry = entered;
       wasIncorrect = true;
     }
+  }
+}
+
+/// Stores the encryption password [backup] embeds (see `backup.dart`), so
+/// later backups and restores on this device don't need it retyped.
+///
+/// For after a replace restore only, which brings the backup's settings, its
+/// encryption switch included: the password goes with them, kept out of the
+/// generic Settings JSON round-trip (see backup_password_fallback.dart). A
+/// merge keeps this device's settings, and so its password.
+Future<void> persistEmbeddedBackupPassword(
+  Map<String, dynamic> backup,
+  BuildContext context,
+) async {
+  final embeddedPassword = backup['backupEncryptionPassword'] as String?;
+  if (embeddedPassword != null && context.mounted) {
+    await persistResolvedPassword(embeddedPassword, context);
   }
 }
 

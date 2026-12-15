@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -19,6 +20,8 @@ import 'package:mangayomi/utils/manga_cover_actions.dart';
 import 'package:mangayomi/utils/share.dart';
 import 'package:path/path.dart' as p;
 import 'package:mangayomi/utils/constant.dart';
+import 'package:mangayomi/utils/error_toast.dart';
+import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:share_plus/share_plus.dart';
@@ -101,20 +104,26 @@ void showMangaCoverViewer(
                                               title: manga.name!,
                                             ),
                                           );
-                                      if (trackSearch != null) {
-                                        mangaRepository.save(
-                                          manga
-                                            ..customCoverImage = null
-                                            ..customCoverFromTracker =
-                                                trackSearch.coverUrl,
-                                        );
+                                      if (trackSearch == null) return;
+                                      if (!applyTrackerCover(
+                                        manga,
+                                        trackSearch.coverUrl,
+                                      )) {
                                         if (context.mounted) {
-                                          Navigator.pop(context);
                                           botToast(
-                                            context.l10n.cover_updated,
+                                            context.l10n.tracker_entry_no_cover,
                                             second: 3,
                                           );
                                         }
+                                        return;
+                                      }
+                                      mangaRepository.save(manga);
+                                      if (context.mounted) {
+                                        Navigator.pop(context);
+                                        botToast(
+                                          context.l10n.cover_updated,
+                                          second: 3,
+                                        );
                                       }
                                     },
                                     child: Container(
@@ -181,22 +190,38 @@ void showMangaCoverViewer(
                               IconButton(
                                 tooltip: context.l10n.save,
                                 onPressed: () async {
-                                  final dir = await StorageProvider()
-                                      .getGalleryDirectory();
-                                  if (context.mounted) {
+                                  // A denied storage permission only shows
+                                  // up as a failed write: say so rather than
+                                  // nothing.
+                                  try {
+                                    final dir = await StorageProvider()
+                                        .getGalleryDirectory();
+                                    if (!context.mounted) return;
                                     final bytes = await imageProvider.getBytes(
                                       context,
                                     );
-                                    if (bytes != null && context.mounted) {
-                                      final file = File(
-                                        p.join(dir!.path, "${manga.name}.png"),
-                                      );
-                                      file.writeAsBytesSync(bytes);
+                                    if (bytes == null || !context.mounted) {
+                                      return;
+                                    }
+                                    final file = File(
+                                      p.join(
+                                        dir!.path,
+                                        coverFileName(manga.name),
+                                      ),
+                                    );
+                                    await file.writeAsBytes(bytes, flush: true);
+                                    if (context.mounted) {
                                       botToast(
                                         context.l10n.cover_saved,
                                         second: 3,
                                       );
                                     }
+                                  } catch (e, s) {
+                                    toastError(
+                                      e,
+                                      stack: s,
+                                      source: 'save_cover',
+                                    );
                                   }
                                 },
                                 icon: const Icon(Symbols.save_rounded),
@@ -261,6 +286,48 @@ void showMangaCoverViewer(
       );
     },
   );
+}
+
+/// Makes [coverUrl], a tracker entry's cover, the cover of [manga]; false,
+/// leaving [manga] as it was, when the entry has none.
+///
+/// Trackers report a missing poster as an empty URL, and covers are read as
+/// `customCoverFromTracker ?? imageUrl`: stored, it blanked the series' cover
+/// instead of falling back to the source's.
+@visibleForTesting
+bool applyTrackerCover(Manga manga, String? coverUrl) {
+  if (coverUrl == null || coverUrl.trim().isEmpty) return false;
+  manga
+    ..customCoverImage = null
+    ..customCoverFromTracker = coverUrl;
+  return true;
+}
+
+/// The longest name a saved cover gets, in UTF-8 bytes: file systems cap a
+/// name at 255 bytes, and this leaves room for the extension.
+const _maxCoverNameBytes = 200;
+
+/// The file name a cover of the series [title] is saved under.
+///
+/// The title is whatever the source calls the series: a slash in it named a
+/// folder that does not exist, Windows refuses `: * ? " < > |`, a long one
+/// passed the limit on a name, and `..` pointed out of the Pictures folder.
+/// Each made the save throw or write elsewhere.
+@visibleForTesting
+String coverFileName(String? title) {
+  final cleaned = (title ?? '').replaceForbiddenCharacters('_').trim();
+  final name = StringBuffer();
+  var bytes = 0;
+  // Whole code points, so a cut never splits a character.
+  for (final rune in cleaned.runes) {
+    final size = utf8.encode(String.fromCharCode(rune)).length;
+    if (bytes + size > _maxCoverNameBytes) break;
+    bytes += size;
+    name.writeCharCode(rune);
+  }
+  final base = name.toString().trim();
+  // Blank, `.` or `..` would be no name at all once joined to the folder.
+  return '${RegExp(r'^[.\s]*$').hasMatch(base) ? 'cover' : base}.png';
 }
 
 /// A rounded plate under the buttons over the cover, so they read on any

@@ -154,15 +154,18 @@ class _DeviceSyncScreenState extends ConsumerState<DeviceSyncScreen> {
 
   Future<void> _setHosting(bool on, SyncPreference prefs) async {
     final l10n = context.l10n;
-    final controller = ref.read(syncHostControllerProvider.notifier);
-    final synching = ref.read(synchingProvider(syncId: 1).notifier);
+    // Read through after the awaits: the widget's ref throws once the screen
+    // is left, which left the host running with the setting off.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final controller = container.read(syncHostControllerProvider.notifier);
+    final synching = container.read(synchingProvider(syncId: 1).notifier);
     if (on) {
       if (prefs.server != SyncPreference.thisDeviceHost &&
           !await confirmSyncTargetChange(context, prefs)) {
         return;
       }
       await controller.start();
-      if (!ref.read(syncHostControllerProvider).running) return;
+      if (!container.read(syncHostControllerProvider).running) return;
       await synching.setHostEnabled(true);
       if (prefs.server != SyncPreference.thisDeviceHost) {
         await synching.useThisDeviceAsHost();
@@ -180,7 +183,7 @@ class _DeviceSyncScreenState extends ConsumerState<DeviceSyncScreen> {
     if (!confirmed) return;
     await controller.stop();
     await synching.setHostEnabled(false);
-    if (ref.read(synchingProvider(syncId: 1)).server ==
+    if (container.read(synchingProvider(syncId: 1)).server ==
         SyncPreference.thisDeviceHost) {
       await synching.leaveHost();
     }

@@ -54,12 +54,10 @@ class HistoryRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  History? getByClientId(int clientId) => isar.historys
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  // Indexed, as in ChapterRepository.getByClientId.
+  History? getByClientId(int clientId) =>
+      isar.historys.where().clientIdEqualTo(clientId).findFirstSync() ??
+      isar.historys.getSync(clientId);
 
   // Async twin, for callers already inside an async writeTxn/writeTransactionAsync
   // — Isar rejects a sync findAllSync() call from inside an async transaction.

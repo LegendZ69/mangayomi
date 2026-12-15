@@ -8,16 +8,55 @@ part of 'local_archive.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
+/// Imports local files as chapters: into [mManga] when given (the detail
+/// page's "Add chapters"), else into a new series named after the first of
+/// them or, with [onePerFile], a series for each.
+///
+/// [paths] are the files, or folders of images, to import; without them the
+/// picker is asked. A file the library already holds is skipped (adding to a
+/// series, one that series already holds), and one that cannot be read is
+/// reported: neither stops the others.
 
 @ProviderFor(importArchivesFromFile)
 final importArchivesFromFileProvider = ImportArchivesFromFileFamily._();
 
+/// Imports local files as chapters: into [mManga] when given (the detail
+/// page's "Add chapters"), else into a new series named after the first of
+/// them or, with [onePerFile], a series for each.
+///
+/// [paths] are the files, or folders of images, to import; without them the
+/// picker is asked. A file the library already holds is skipped (adding to a
+/// series, one that series already holds), and one that cannot be read is
+/// reported: neither stops the others.
+
 final class ImportArchivesFromFileProvider
-    extends $FunctionalProvider<AsyncValue<dynamic>, dynamic, FutureOr<dynamic>>
-    with $FutureModifier<dynamic>, $FutureProvider<dynamic> {
+    extends
+        $FunctionalProvider<
+          AsyncValue<LocalImportResult>,
+          LocalImportResult,
+          FutureOr<LocalImportResult>
+        >
+    with
+        $FutureModifier<LocalImportResult>,
+        $FutureProvider<LocalImportResult> {
+  /// Imports local files as chapters: into [mManga] when given (the detail
+  /// page's "Add chapters"), else into a new series named after the first of
+  /// them or, with [onePerFile], a series for each.
+  ///
+  /// [paths] are the files, or folders of images, to import; without them the
+  /// picker is asked. A file the library already holds is skipped (adding to a
+  /// series, one that series already holds), and one that cannot be read is
+  /// reported: neither stops the others.
   ImportArchivesFromFileProvider._({
     required ImportArchivesFromFileFamily super.from,
-    required (Manga?, {ItemType itemType, bool init, bool splitChapters})
+    required (
+      Manga?, {
+      ItemType itemType,
+      bool init,
+      bool splitChapters,
+      List<String>? paths,
+      bool onePerFile,
+    })
     super.argument,
   }) : super(
          retry: null,
@@ -39,20 +78,30 @@ final class ImportArchivesFromFileProvider
 
   @$internal
   @override
-  $FutureProviderElement<dynamic> $createElement($ProviderPointer pointer) =>
-      $FutureProviderElement(pointer);
+  $FutureProviderElement<LocalImportResult> $createElement(
+    $ProviderPointer pointer,
+  ) => $FutureProviderElement(pointer);
 
   @override
-  FutureOr<dynamic> create(Ref ref) {
+  FutureOr<LocalImportResult> create(Ref ref) {
     final argument =
         this.argument
-            as (Manga?, {ItemType itemType, bool init, bool splitChapters});
+            as (
+              Manga?, {
+              ItemType itemType,
+              bool init,
+              bool splitChapters,
+              List<String>? paths,
+              bool onePerFile,
+            });
     return importArchivesFromFile(
       ref,
       argument.$1,
       itemType: argument.itemType,
       init: argument.init,
       splitChapters: argument.splitChapters,
+      paths: argument.paths,
+      onePerFile: argument.onePerFile,
     );
   }
 
@@ -69,13 +118,29 @@ final class ImportArchivesFromFileProvider
 }
 
 String _$importArchivesFromFileHash() =>
-    r'f13d1aa84a229cf153bde34279d279099488d16e';
+    r'908db6d43e660535e550083f0041dc30266ca00c';
+
+/// Imports local files as chapters: into [mManga] when given (the detail
+/// page's "Add chapters"), else into a new series named after the first of
+/// them or, with [onePerFile], a series for each.
+///
+/// [paths] are the files, or folders of images, to import; without them the
+/// picker is asked. A file the library already holds is skipped (adding to a
+/// series, one that series already holds), and one that cannot be read is
+/// reported: neither stops the others.
 
 final class ImportArchivesFromFileFamily extends $Family
     with
         $FunctionalFamilyOverride<
-          FutureOr<dynamic>,
-          (Manga?, {ItemType itemType, bool init, bool splitChapters})
+          FutureOr<LocalImportResult>,
+          (
+            Manga?, {
+            ItemType itemType,
+            bool init,
+            bool splitChapters,
+            List<String>? paths,
+            bool onePerFile,
+          })
         > {
   ImportArchivesFromFileFamily._()
     : super(
@@ -86,17 +151,30 @@ final class ImportArchivesFromFileFamily extends $Family
         isAutoDispose: true,
       );
 
+  /// Imports local files as chapters: into [mManga] when given (the detail
+  /// page's "Add chapters"), else into a new series named after the first of
+  /// them or, with [onePerFile], a series for each.
+  ///
+  /// [paths] are the files, or folders of images, to import; without them the
+  /// picker is asked. A file the library already holds is skipped (adding to a
+  /// series, one that series already holds), and one that cannot be read is
+  /// reported: neither stops the others.
+
   ImportArchivesFromFileProvider call(
     Manga? mManga, {
     required ItemType itemType,
     required bool init,
     bool splitChapters = true,
+    List<String>? paths,
+    bool onePerFile = false,
   }) => ImportArchivesFromFileProvider._(
     argument: (
       mManga,
       itemType: itemType,
       init: init,
       splitChapters: splitChapters,
+      paths: paths,
+      onePerFile: onePerFile,
     ),
     from: this,
   );

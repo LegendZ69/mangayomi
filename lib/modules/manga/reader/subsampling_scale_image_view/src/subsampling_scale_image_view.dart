@@ -9,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 
 import 'coordinate_transformer.dart';
+import 'decode_region.dart';
 import 'page_pan_forwarding.dart';
+import 'pinch_pan.dart';
 import 'row_pan.dart';
 import 'ffi_image_decoder.dart';
 import 'subsampling_image_painter.dart';
@@ -328,6 +330,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   int _sWidth = 0;
   int _sHeight = 0;
 
+  /// The part of the file shown, as [decodeRegion] gives it: tiles are cut
+  /// from it.
+  ui.Rect _decodeRegion = ui.Rect.zero;
+
   // View
   double _scale = 1.0;
   ui.Offset _vTranslate = ui.Offset.zero;
@@ -420,6 +426,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     final scaleTypeChanged =
         widget.minimumScaleType != oldWidget.minimumScaleType ||
         widget.fit != oldWidget.fit;
+    // A page turned to fit is laid out on its other side: the fit scale
+    // and centring follow.
+    final rotationChanged = widget.rotation != oldWidget.rotation;
 
     if (imageChanged || cropChanged) {
       _isInitialized = false;
@@ -428,7 +437,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadFromProvider();
       });
-    } else if (scaleTypeChanged && _isInitialized) {
+    } else if ((scaleTypeChanged || rotationChanged) && _isInitialized) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() => _setupInitialViewState());
       });
@@ -738,11 +747,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
     if (outSize == null || outSize[0] == 0 || outSize[1] == 0) {
       try {
-        // What the native decoder cannot read on this system, as a PNG
-        // decoded by Flutter.
-        final convertedPath =
-            await convertLegacyIosAvifToPng(path) ??
-            await convertLinuxJpegToPng(path);
+        // What the native decoder cannot read on this system, as an image
+        // decoded by Flutter. Shared with the other half of a split page,
+        // which would otherwise rewrite the file this one reads.
+        final convertedPath = await convertForNativeDecoder(path);
         if (!mounted || _resolvedFilePath != path) return;
         if (convertedPath != null) {
           path = convertedPath;
@@ -759,7 +767,14 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
 
     if (!mounted || _resolvedFilePath != path) return;
 
-    if (outSize == null || outSize[0] == 0 || outSize[1] == 0) {
+    final region = outSize == null || outSize[0] == 0 || outSize[1] == 0
+        ? null
+        : decodeRegion(
+            srcRect: widget.srcRect,
+            imageWidth: outSize[0],
+            imageHeight: outSize[1],
+          );
+    if (region == null) {
       final msg = 'Failed to analyze image: $path';
       if (kDebugMode) {
         debugPrint('SubsamplingScaleImageView: $msg');
@@ -773,12 +788,9 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       return;
     }
 
-    _sWidth = widget.srcRect != null
-        ? widget.srcRect!.width.toInt()
-        : outSize[0];
-    _sHeight = widget.srcRect != null
-        ? widget.srcRect!.height.toInt()
-        : outSize[1];
+    _decodeRegion = region;
+    _sWidth = region.width.toInt();
+    _sHeight = region.height.toInt();
 
     if (widget.preloadData != null) {
       widget.preloadData!.resolvedFilePath = path;
@@ -913,19 +925,14 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
   void _loadTile(Tile tile) {
     if (_resolvedFilePath == null) return;
     tile.loading = true;
+    final engine = _tilingEngine;
 
-    final transformer = CoordinateTransformer(
-      scale: _scale,
-      vTranslate: _vTranslate,
-      rotation: widget.rotation,
-      sWidth: _sWidth,
-      sHeight: _sHeight,
-    );
-
-    var fileRect = transformer.fileSRect(tile.sRect);
-    if (widget.srcRect != null) {
-      fileRect = fileRect.translate(widget.srcRect!.left, widget.srcRect!.top);
-    }
+    // Tiles are cut from the image as the file holds it: rotation is only
+    // applied when painting. Read through fileSRect, a page turned to fit
+    // asked for a region partly above the image.
+    final fileRect = tile.sRect
+        .translate(_decodeRegion.left, _decodeRegion.top)
+        .intersect(_decodeRegion);
 
     final params = DecodeParams(
       filePath: _resolvedFilePath!,
@@ -937,7 +944,20 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
       cropBorders: widget.cropBorders,
     );
     ffiImageDecoder.decodeRegionAsync(params, cancelToken: tile).then((result) {
-      if (result == null) return;
+      // A decode already sent cannot be cancelled: one for a tile a reload,
+      // a crop toggle or a resize has replaced since shows nothing, and
+      // must not mark the image now on show as loaded.
+      if (!mounted || !_isCurrentTile(engine, tile)) {
+        if (result?.pointerAddress != null) {
+          calloc.free(Pointer<Uint8>.fromAddress(result!.pointerAddress!));
+        }
+        return;
+      }
+      if (result == null) {
+        tile.loading = false;
+        _onTileFailed('Decoder is not running');
+        return;
+      }
       if (result.pointerAddress != null) {
         final int left = fileRect.left.toInt();
         final int top = fileRect.top.toInt();
@@ -962,10 +982,13 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
             ui.PixelFormat.rgba8888,
             (ui.Image img) {
               calloc.free(pointer);
-              if (!mounted) {
+              if (!mounted || !_isCurrentTile(engine, tile)) {
                 img.dispose();
                 return;
               }
+              // A tile hidden while it decoded is decoded again once shown,
+              // and both land here.
+              tile.image?.dispose();
               tile.image = img;
               tile.loading = false;
               if (_loadState != LoadState.completed) {
@@ -980,20 +1003,33 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         } catch (e) {
           calloc.free(pointer);
           tile.loading = false;
-          if (mounted) {
-            setState(() {});
-          }
+          _onTileFailed(e.toString());
         }
       } else {
         tile.loading = false;
         final msg = result.error ?? 'Unknown error';
-        if (msg != 'Cancelled') {
-          if (kDebugMode) {
-            debugPrint('SubsamplingScaleImageView: Tile decoding failed: $msg');
-          }
-          widget.onTileError?.call(msg);
-        }
+        if (msg != 'Cancelled') _onTileFailed(msg);
       }
+    });
+  }
+
+  /// Whether [tile] is still one of [engine]'s, and [engine] the one shown.
+  bool _isCurrentTile(TilingEngine engine, Tile tile) =>
+      identical(engine, _tilingEngine) &&
+      (engine.tileMap[tile.sampleSize]?.contains(tile) ?? false);
+
+  /// The page shows nothing until its first tile decodes: a file whose
+  /// header reads but whose pixels do not (a truncated download) failed
+  /// there, and the page kept loading forever, with no retry.
+  void _onTileFailed(String msg) {
+    if (kDebugMode) {
+      debugPrint('SubsamplingScaleImageView: Tile decoding failed: $msg');
+    }
+    widget.onTileError?.call(msg);
+    if (!mounted || _loadState == LoadState.completed) return;
+    setState(() => _loadState = LoadState.failed);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onError?.call(msg);
     });
   }
   // ── Batch Rebuild ──────────────────────────────────────────────────────────
@@ -1089,10 +1125,14 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
         }
         newTranslate = clampedTranslate;
       } else if (details.pointerCount > 1) {
-        // Multi-finger pinch-to-zoom using standard local focal anchor
-        final ui.Offset focalPoint = details.localFocalPoint;
-        final ui.Offset relativeFocal = focalPoint - _vTranslateStart;
-        newTranslate = focalPoint - relativeFocal * (newScale / _scaleStart);
+        // Multi-finger pinch-to-zoom, anchored where the fingers came down:
+        // anchored on where they are now, sliding them did not pan.
+        newTranslate = pinchTranslation(
+          translateStart: _vTranslateStart,
+          focalStart: _focalPointStart,
+          focal: details.localFocalPoint,
+          scaleRatio: newScale / _scaleStart,
+        );
         newTranslate = _clampTranslate(newTranslate, newScale);
       }
     }

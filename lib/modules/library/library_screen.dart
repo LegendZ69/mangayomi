@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/widgets/collapsing_header.dart';
 import 'package:mangayomi/utils/item_type_localization.dart';
@@ -34,8 +35,15 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/modules/library/widgets/active_filter_chips.dart';
 import 'package:mangayomi/modules/library/widgets/continue_shelf.dart';
 import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart';
+import 'package:mangayomi/modules/library/widgets/library_update_runner.dart';
+import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
 import 'package:mangayomi/modules/library/utils/last_category.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/utils/error_toast.dart';
+import 'package:mangayomi/modules/koharu/koharu_actions.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/services/local_folders.dart';
+import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:shiori/shiori.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -86,9 +94,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   /// The category each tab shows, in order (null for Default).
   List<int?> _tabCategoryIds = const [];
 
+  /// The tabs [tabBarController] was made for.
+  List<int?> _controllerCategoryIds = const [];
+
   /// Saves the selected category when the app is sent to the background,
   /// the last moment it reliably runs before the system may close it.
   late final AppLifecycleListener _lifecycleListener;
+
+  /// Saves the selected category once the tabs have been left alone. On a
+  /// desktop, quitting neither hides the app first nor disposes this screen,
+  /// so without it a category picked since the last hide was lost.
+  Timer? _saveCategoryDebounce;
 
   @override
   void initState() {
@@ -116,8 +132,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     }
   }
 
-  /// Saved here rather than on every tab change: writing a setting rebuilds
-  /// the library, which would make each swipe between categories stutter.
+  /// Saved here and after a pause rather than on every tab change: writing a
+  /// setting rebuilds the library, which would make each swipe between
+  /// categories stutter.
   void _saveSelectedCategory() {
     final settings = settingsRepository.currentOrNull;
     if (settings == null) return;
@@ -134,6 +151,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
 
   @override
   void dispose() {
+    _saveCategoryDebounce?.cancel();
     _saveSelectedCategory();
     _lifecycleListener.dispose();
     _textEditingController.dispose();
@@ -169,8 +187,63 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     });
   }
 
+  /// The entries the selection's Select all picks from: the ones on screen
+  /// in the tab in view, as the selection bar's own button takes them.
+  List<Manga> _selectableEntries = const [];
+
+  /// The desktop keys, while this media's library is on screen.
+  void _onAppShortcut(AppShortcut shortcut) {
+    final selecting = ref.read(isLongPressedStateProvider);
+    switch (shortcut) {
+      case AppShortcut.find:
+        if (!selecting && !_isSearch) setState(() => _isSearch = true);
+      case AppShortcut.escape:
+        // The selection first: its bar covers the search.
+        if (selecting) {
+          ref.read(mangasListStateProvider.notifier).clear();
+          ref.read(isLongPressedStateProvider.notifier).update(false);
+        } else if (_isSearch) {
+          _textEditingController.clear();
+          setState(() => _isSearch = false);
+        }
+      case AppShortcut.refresh:
+        // The menu's Update library: the whole of this media, categories
+        // set to skip library updates left out.
+        ref
+            .read(
+              getAllMangaStreamProvider(
+                categoryId: null,
+                itemType: widget.itemType,
+              ),
+            )
+            .whenData((all) {
+              updateLibrary(
+                ref: ref,
+                context: context,
+                mangaList: wholeLibraryUpdateTargets(all),
+                itemType: widget.itemType,
+                wholeLibrary: true,
+              );
+            });
+      case AppShortcut.selectAll:
+        for (final manga in _selectableEntries) {
+          ref.read(mangasListStateProvider.notifier).selectAll(manga);
+        }
+      case AppShortcut.back ||
+          AppShortcut.settings ||
+          AppShortcut.showShortcuts:
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    listenAppShortcuts(
+      context,
+      ref,
+      _onAppShortcut,
+      shellRoute: libraryRouteFor(widget.itemType),
+    );
     final settingsStream = ref.watch(getSettingsStreamProvider);
     return settingsStream.when(
       data: (settings) => _buildWithSettings(settings),
@@ -384,6 +457,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                   );
                 }
 
+                _selectableEntries = numberOfItemsList;
                 return Scaffold(
                   appBar: LibraryAppBar(
                     itemType: widget.itemType,
@@ -449,18 +523,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     final entr = sortedData.where((e) => !(e.hide ?? false)).toList();
     int tabCount = withoutCategory.isNotEmpty ? entr.length + 1 : entr.length;
 
-    if (tabCount <= 0) {
-      return bodyForCategory();
-    }
-
     _tabCategoryIds = [
       if (withoutCategory.isNotEmpty) null,
       for (final category in entr) category.id,
     ];
 
-    // Manage TabController
+    // Manage TabController. Rebuilt whenever the tabs change, not only their
+    // number: reordered or swapped categories would otherwise keep the old
+    // index and show another category than the selected one. With every
+    // category hidden and nothing uncategorised there are no tabs at all.
     if (tabCount > 0 &&
-        (tabBarController == null || tabBarController!.length != tabCount)) {
+        (tabBarController == null ||
+            !listEquals(_controllerCategoryIds, _tabCategoryIds))) {
       // Back on the selected category's tab, wherever it now sits: the first
       // build may come before the series load and the Default tab appears.
       final newTabIndex = libraryTabIndexFor(
@@ -480,6 +554,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         vsync: this,
         initialIndex: newTabIndex,
       );
+      _controllerCategoryIds = _tabCategoryIds;
       _tabIndex = newTabIndex;
       tabBarController!.addListener(() {
         final index = tabBarController!.index;
@@ -490,11 +565,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               _selectedCategoryId = _tabCategoryIds[index];
             }
           });
+          _saveCategoryDebounce?.cancel();
+          _saveCategoryDebounce = Timer(
+            const Duration(seconds: 2),
+            _saveSelectedCategory,
+          );
         }
       });
     }
 
-    final currentCategoryId = withoutCategory.isNotEmpty && _tabIndex == 0
+    final currentCategoryId =
+        tabCount <= 0 || (withoutCategory.isNotEmpty && _tabIndex == 0)
         ? null
         : entr[withoutCategory.isNotEmpty ? _tabIndex - 1 : _tabIndex].id!;
 
@@ -504,6 +585,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       }
       return m.categories?.contains(currentCategoryId) ?? false;
     }).toList();
+    _selectableEntries = tabEntries;
 
     return DefaultTabController(
       length: entr.length,
@@ -517,6 +599,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
           libraryEntries: man,
           isCategory: true,
           categoryId: currentCategoryId,
+          // Only while the category tabs are on screen (two or more): with
+          // one or none, the menu's single Update library is the whole run.
+          categoryName: tabCount <= 1
+              ? null
+              : currentCategoryId == null
+              ? context.l10n.default0
+              : entr[withoutCategory.isNotEmpty ? _tabIndex - 1 : _tabIndex]
+                    .name,
           settings: settings,
           isSearch: _isSearch,
           ignoreFiltersOnSearch: _ignoreFiltersOnSearch,
@@ -538,11 +628,13 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
         // into/out of the grid - which is why the anime tab couldn't reach the
         // grid while Browse (a direct grid) works. So for one category, render
         // the grid directly like Browse; keep the tabs only for 2+ categories.
+        // With no category tab, only Default (or nothing) is left: a hidden
+        // category hides its entries, so they are not listed there either.
         body: tabCount <= 1
             ? _withLibraryHeader(
                 withoutCategory.isEmpty && entr.isNotEmpty
                     ? bodyForCategory(categoryId: entr.first.id!)
-                    : bodyForCategory(),
+                    : bodyForCategory(withoutCategories: true),
               )
             : _withLibraryHeader(
                 Column(
@@ -551,6 +643,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     _buildCategoryTabs(
                       entr: entr,
                       withoutCategory: withoutCategory,
+                      defaultCount: visibleEntries
+                          .where(
+                            (m) =>
+                                m.categories == null || m.categories!.isEmpty,
+                          )
+                          .length,
                       showNumbersOfItems: showNumbersOfItems,
                       badgeForCategory: badgeForCategory,
                     ),
@@ -574,6 +672,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   Widget _buildCategoryTabs({
     required List entr,
     required List<Manga> withoutCategory,
+    required int defaultCount,
     required bool showNumbersOfItems,
     required Widget Function(int categoryId) badgeForCategory,
   }) {
@@ -589,7 +688,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               Tab(text: l10n.default0),
               // Default category doesn't have a single ID — use inline count
               if (showNumbersOfItems)
-                _DefaultCategoryBadge(itemType: widget.itemType),
+                _DefaultCategoryBadge(count: defaultCount),
             ],
           ),
         for (var i = 0; i < entr.length; i++)
@@ -650,6 +749,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
   /// the grid, so they never hold a phone's height for good. Left out while
   /// searching or selecting, where they would only be in the way, and on a
   /// TV, whose home already leads with what is in progress.
+  ///
+  /// Only the header's rows change with search and selection, never the
+  /// widgets around [body]: a different shape would rebuild the grid from
+  /// scratch, back at the top, the moment a long press starts a selection.
   Widget _withLibraryHeader(Widget body) {
     final route = libraryRouteFor(widget.itemType);
     final selecting = ref.watch(isLongPressedStateProvider);
@@ -658,13 +761,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
     // reason not while selecting.
     Widget swipe(Widget child) =>
         NavGroupSwipe(route: route, enabled: !selecting, child: child);
-    if (!showShelf) {
+    if (isTv) {
       return swipe(
         Column(
           children: [
-            // Not while selecting: switching to Anime mid-selection would mix
-            // series of two kinds in one action, and the navigation bar is
-            // already hidden for the same reason.
             if (!selecting) NavGroupSwitcher(route: route),
             ActiveFilterChips(itemType: widget.itemType, settings: _settings),
             Expanded(child: body),
@@ -685,8 +785,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  NavGroupSwitcher(route: route),
-                  ContinueShelf(itemType: widget.itemType),
+                  // Not while selecting: switching to Anime mid-selection
+                  // would mix series of two kinds in one action, and the
+                  // navigation bar is already hidden for the same reason.
+                  if (!selecting) NavGroupSwitcher(route: route),
+                  if (showShelf) ContinueShelf(itemType: widget.itemType),
                   ActiveFilterChips(
                     itemType: widget.itemType,
                     settings: _settings,
@@ -706,6 +809,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
       builder: (context) {
         final mangaIds = ref.watch(mangasListStateProvider);
         final l10n = context.l10n;
+        // The one selected series, when something of it is on this device,
+        // as the series page decides: a remote series with nothing
+        // downloaded has no folder to show.
+        Manga? revealable;
+        if (mangaIds.length == 1 && canRevealInFileManager) {
+          final library = ref
+              .watch(
+                getAllMangaStreamProvider(
+                  categoryId: null,
+                  itemType: widget.itemType,
+                ),
+              )
+              .asData
+              ?.value;
+          final downloadedIds =
+              ref.watch(downloadedChapterIdsProvider).asData?.value ??
+              const <int>{};
+          revealable = library
+              ?.where((manga) => manga.id == mangaIds.first)
+              .where((manga) => hasSomethingOnDisk(manga, downloadedIds))
+              .firstOrNull;
+        }
         return BottomSelectBar(
           isVisible: ref.watch(isLongPressedStateProvider),
           actions: [
@@ -770,6 +895,47 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 );
               },
             ),
+            // Downloads are hidden on a TV, so is this.
+            if (!isTv)
+              BottomSelectButton(
+                icon: const Icon(Symbols.download_rounded),
+                tooltip: l10n.download,
+                onPressed: () =>
+                    downloadUnreadOfSelection(context: context, ref: ref),
+              ),
+            // One series: its folder in the file manager, a right click on
+            // its cover and one more click away.
+            if (revealable case final manga?)
+              BottomSelectButton(
+                icon: const Icon(Symbols.folder_open_rounded),
+                tooltip: revealLabel(l10n),
+                onPressed: () async =>
+                    revealLocalPath(await localPathOf(manga)),
+              ),
+            if (isDesktop &&
+                widget.itemType == ItemType.manga &&
+                mangaIds.length == 1 &&
+                (ref.watch(koharuSettingsProvider).asData?.value.enabled ??
+                    true))
+              BottomSelectButton(
+                icon: const Icon(Symbols.translate_rounded),
+                tooltip: 'Send to Better Koharu GCP',
+                onPressed: () async {
+                  final manga = mangaRepository.findById(mangaIds.first);
+                  if (manga == null) return;
+                  manga.chapters.loadSync();
+                  final chapters = manga.chapters.toList();
+                  ref.read(isLongPressedStateProvider.notifier).update(false);
+                  ref.read(mangasListStateProvider.notifier).clear();
+                  if (!context.mounted) return;
+                  await showSendChaptersToKoharuDialog(
+                    context: context,
+                    ref: ref,
+                    manga: manga,
+                    chapters: chapters,
+                  );
+                },
+              ),
             BottomSelectButton(
               icon: const Icon(Symbols.delete_rounded),
               tooltip: l10n.delete,
@@ -793,28 +959,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
 }
 
 /// Badge for the "Default" (uncategorized) category tab.
-class _DefaultCategoryBadge extends ConsumerWidget {
-  final ItemType itemType;
-  const _DefaultCategoryBadge({required this.itemType});
+///
+/// [count] is taken from the library after search and filters, as the other
+/// tabs' [CategoryBadge] counts are, so the tab row never mixes the two.
+class _DefaultCategoryBadge extends StatelessWidget {
+  final int count;
+  const _DefaultCategoryBadge({required this.count});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final mangas = ref.watch(
-      getAllMangaStreamProvider(categoryId: null, itemType: itemType),
-    );
-    return mangas.when(
-      data: (data) {
-        final count = data
-            .where((m) => m.categories == null || m.categories!.isEmpty)
-            .length;
-        // The gap lives here so a tab with no badge keeps no trailing space.
-        return Padding(
-          padding: const EdgeInsetsDirectional.only(start: ShioriSpace.s4),
-          child: EntryBadgeChip(label: count.toString()),
-        );
-      },
-      error: (_, _) => const SizedBox.shrink(),
-      loading: () => const SizedBox.shrink(),
+  Widget build(BuildContext context) {
+    // The gap lives here so a tab with no badge keeps no trailing space.
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: ShioriSpace.s4),
+      child: EntryBadgeChip(label: count.toString()),
     );
   }
 }
@@ -834,14 +991,24 @@ void addTorrent(BuildContext context, {Manga? manga}) {
           Future<void> add({required bool fromUrl}) async {
             setState(() => isLoading = true);
             try {
-              await ref.watch(
+              // read, not watch: a callback has nothing to rebuild, and a
+              // failed run is then not handed out again on the next try.
+              await ref.read(
                 addTorrentFromUrlOrFromFileProvider(
                   manga,
                   init: true,
-                  url: fromUrl ? torrentUrl : null,
+                  // A pasted link often carries a stray space or newline.
+                  url: fromUrl ? torrentUrl.trim() : null,
                 ).future,
               );
-            } catch (_) {}
+            } catch (error, stack) {
+              // A dead link, a torrent server that would not start, a
+              // playlist with no video: said, and the dialog given back for
+              // another try. Swallowed, the dialog just closed, as on success.
+              toastError(error, stack: stack, source: 'add_torrent');
+              if (context.mounted) setState(() => isLoading = false);
+              return;
+            }
             if (!context.mounted) return;
             setState(() => isLoading = false);
             Navigator.pop(context);

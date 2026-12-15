@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.provider.Settings
 import android.view.KeyEvent
@@ -155,10 +156,29 @@ class MainActivity: FlutterFragmentActivity() {
                 contentResolver,
                 Settings.System.SCREEN_BRIGHTNESS
             )
-            (system / 255.0).coerceIn(0.0, 1.0)
+            (system / brightnessSettingMaximum().toDouble()).coerceIn(0.0, 1.0)
         } catch (e: Settings.SettingNotFoundException) {
             0.5
         }
+    }
+
+    // The top of the SCREEN_BRIGHTNESS range. AOSP uses 255, but some OEM
+    // builds raise it (2047 or 4095 on Xiaomi), where a fixed /255 reads
+    // most levels as full brightness. The platform's own maximum lives in
+    // this framework resource.
+    private fun brightnessSettingMaximum(): Int {
+        val res = Resources.getSystem()
+        val id = res.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+        val max = if (id != 0) {
+            try {
+                res.getInteger(id)
+            } catch (e: Resources.NotFoundException) {
+                255
+            }
+        } else {
+            255
+        }
+        return if (max > 0) max else 255
     }
 
     private fun setWindowBrightness(value: Float) {

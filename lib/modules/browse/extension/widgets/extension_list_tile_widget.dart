@@ -37,8 +37,7 @@ class _ExtensionListTileWidgetState
           ) <
           0;
 
-  bool get _sourceNotEmpty =>
-      widget.source.sourceCode != null && widget.source.sourceCode!.isNotEmpty;
+  bool get _sourceNotEmpty => hasValidExtensionCode(widget.source);
 
   Future<void> _handleSourceFetch() async {
     if (_updateAvailable &&
@@ -58,7 +57,13 @@ class _ExtensionListTileWidgetState
       ref.invalidate(provider);
       await ref.read(provider.future);
     } catch (e, stack) {
-      toastError(e, stack: stack, source: 'extension install');
+      toastError(
+        e,
+        stack: stack,
+        source: 'extension install',
+        detail:
+            'Source: ${widget.source.name} (${widget.source.lang}, ${widget.source.sourceCodeLanguage.name})',
+      );
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -136,8 +141,9 @@ class _ExtensionListTileWidgetState
         children: [
           Text(
             [
-              languageName(context, widget.source.lang!.toLowerCase()),
-              widget.source.version!,
+              // Both can be missing from a third-party index's entry.
+              languageName(context, (widget.source.lang ?? '').toLowerCase()),
+              ?widget.source.version,
               ?repo,
             ].join(' · '),
             style: tokens.caption,

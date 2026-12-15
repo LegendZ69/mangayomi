@@ -3,8 +3,10 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/modules/anime/widgets/seek_indicator_text.dart';
 import 'package:mangayomi/modules/anime/providers/anime_player_controller_provider.dart';
+import 'package:mangayomi/modules/anime/utils/player_controls_timing.dart';
 import 'package:mangayomi/modules/anime/utils/temporary_playback_speed.dart';
 import 'package:mangayomi/modules/anime/widgets/custom_seekbar.dart';
 import 'package:mangayomi/modules/anime/widgets/indicator_builder.dart';
@@ -39,6 +41,10 @@ class MobileControllerWidget extends ConsumerStatefulWidget {
   // Bumped by the player on each d-pad key so the controls reveal on a TV remote.
   final ValueNotifier<int> revealControls;
   final ValueNotifier<bool>? isLocked;
+
+  /// Opens another episode the way the player does, these controls going
+  /// before the next page's: they share the volume listener and brightness.
+  final void Function(Chapter episode) openEpisode;
   const MobileControllerWidget({
     super.key,
     required this.videoController,
@@ -48,6 +54,7 @@ class MobileControllerWidget extends ConsumerStatefulWidget {
     required this.videoStatekey,
     required this.chapterMarks,
     required this.revealControls,
+    required this.openEpisode,
     this.isLocked,
     this.skipRanges,
   });
@@ -87,6 +94,15 @@ class _MobileControllerWidgetState
   Timer? _volumeTimer;
   // The default event stream in package:volume_controller is buggy.
   bool _volumeInterceptEventStream = false;
+  // Ours to cancel: the plugin's removeListener() cancels whichever listener
+  // came last, which may be the next episode's controls'.
+  StreamSubscription<double>? _volumeSubscription;
+  late final AppLifecycleListener _lifecycleListener;
+
+  // Read once: each read sorts the whole episode list, and build runs on
+  // every drag update of the timeline or a swipe.
+  late final bool _hasPrevEpisode = widget.streamController.hasPreviousEpisode;
+  late final bool _hasNextEpisode = widget.streamController.hasNextEpisode;
 
   Offset _dragInitialDelta =
       Offset.zero; // Initial position for horizontal drag
@@ -98,7 +114,14 @@ class _MobileControllerWidgetState
   double? _temporarySpeedOriginY;
 
   late bool buffering = widget.videoController.player.state.buffering;
-  final controlsHoverDuration = const Duration(seconds: 3);
+  // Read once, as skipDuration: the setting applies from the next episode.
+  late final controlsHoverDuration = controlsHideDelay(
+    seconds: ref.read(playerControlsHideDelayStateProvider),
+    tv: false,
+  );
+
+  /// When a tap last showed the controls, to tell its echo (see isEchoTap).
+  DateTime? _revealedByTapAt;
   bool _mountSeekBackwardButton = false;
   bool _mountSeekForwardButton = false;
   bool _hideSeekBackwardButton = false;
@@ -216,10 +239,11 @@ class _MobileControllerWidgetState
     _brightnessTimer?.cancel();
     _rememberVolumeAndBrightness();
     _volumeValue.dispose();
+    _lifecycleListener.dispose();
     _volumeIndicator.dispose();
     _brightnessValue.dispose();
     _brightnessIndicator.dispose();
-    _volumeController.removeListener();
+    _volumeSubscription?.cancel();
 
     // Only if the brightness gesture set one; a reader's own brightness
     // is never left on.
@@ -229,6 +253,7 @@ class _MobileControllerWidgetState
 
   void onTap() {
     if (!visible) {
+      _revealedByTapAt = DateTime.now();
       setState(() {
         mount = true;
         visible = true;
@@ -244,6 +269,7 @@ class _MobileControllerWidgetState
         }
       });
     } else {
+      if (isEchoTap(revealedAt: _revealedByTapAt, now: DateTime.now())) return;
       setState(() {
         visible = false;
       });
@@ -296,6 +322,13 @@ class _MobileControllerWidgetState
 
   void onDoubleTapSeekForward() {
     _startDoubleTapSeek(forward: true);
+  }
+
+  void onHorizontalDragStart() {
+    // A swipe seeks by its own movement only: one lifted after a single
+    // update would otherwise replay the last swipe's or the timeline's.
+    swipeDuration = 0;
+    _dragInitialDelta = Offset.zero;
   }
 
   void onHorizontalDragUpdate(DragUpdateDetails details) {
@@ -355,6 +388,9 @@ class _MobileControllerWidgetState
     widget.revealControls.addListener(_onRevealRequest);
     widget.isLocked?.addListener(_onLockChanged);
     _volumeController = VolumeController.instance;
+    _lifecycleListener = AppLifecycleListener(
+      onStateChange: _onAppLifecycleStateChanged,
+    );
 
     Future.microtask(() async {
       try {
@@ -366,7 +402,8 @@ class _MobileControllerWidgetState
           _volumeController.setVolume(remembered.clamp(0.0, 1.0));
         }
         _volumeValue.value = await _volumeController.getVolume();
-        _volumeController.addListener((value) {
+        if (!mounted) return;
+        _volumeSubscription = _volumeController.addListener((value) {
           if (mounted && !_volumeInterceptEventStream) {
             _volumeValue.value = value;
           }
@@ -387,6 +424,18 @@ class _MobileControllerWidgetState
     });
   }
 
+  /// On iOS the brightness set here is the device's own: it is given back
+  /// while the app is away and set again on return, as the readers do.
+  void _onAppLifecycleStateChanged(AppLifecycleState state) {
+    if (!_brightnessChanged) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(ScreenBrightness.reset());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(ScreenBrightness.set(_brightnessValue.value));
+    }
+  }
+
   /// Keeps the volume and brightness the episode ended with, for the next
   /// one, when asked to.
   void _rememberVolumeAndBrightness() {
@@ -395,7 +444,8 @@ class _MobileControllerWidgetState
         ? _brightnessValue.value
         : null;
     if (volume == null && brightness == null) return;
-    settingsRepository.update((s) {
+    // This device's own state, not a settings change to sync.
+    settingsRepository.updateLocalState((s) {
       if (volume != null) s.playerVolume = volume;
       if (brightness != null) s.playerBrightness = brightness;
     });
@@ -604,6 +654,7 @@ class _MobileControllerWidgetState
                         onLongPressMoveUpdate: _updateTemporaryPlaybackSpeed,
                         onLongPressEnd: (_) => _restorePlaybackSpeed(),
                         onLongPressCancel: _restorePlaybackSpeed,
+                        onHorizontalDragStart: (_) => onHorizontalDragStart(),
                         onHorizontalDragUpdate: (details) {
                           if (widget.isLocked?.value == true) return;
                           onHorizontalDragUpdate(details);
@@ -687,6 +738,9 @@ class _MobileControllerWidgetState
                                     widget.videoStatekey,
                                     widget.streamController,
                                     widget.videoController,
+                                    hasPrevEpisode: _hasPrevEpisode,
+                                    hasNextEpisode: _hasNextEpisode,
+                                    openEpisode: widget.openEpisode,
                                     playPauseFocus: _playPauseFocus,
                                   ),
                                 ),

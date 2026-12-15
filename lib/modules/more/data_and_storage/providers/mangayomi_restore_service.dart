@@ -101,10 +101,17 @@ class MangayomiRestoreService {
           return;
         }
         mangaRepository.clearSync();
+        // The library's chapters, downloads, history and updates go with it,
+        // whether or not the backup has its own: they find their series by its
+        // numeric id only, so a backup made without chapters left this
+        // device's on whichever restored series took that id.
+        chapterRepository.clearSync();
+        if (full) downloadRepository.clearSync();
+        historyRepository.clearSync();
+        updateRepository.clearSync();
         if (manga != null) {
           mangaRepository.putAllSync(manga);
           if (chapters != null) {
-            chapterRepository.clearSync();
             final mangaMap = {for (var m in mangaRepository.getAll()) m.id!: m};
             final chaptersToPut = <Chapter>[];
             for (var chapter in chapters) {
@@ -124,7 +131,6 @@ class MangayomiRestoreService {
             };
 
             if (full) {
-              downloadRepository.clearSync();
               if (downloads != null) {
                 final downloadsToPut = <Download>[];
                 for (var download in downloads) {
@@ -141,7 +147,6 @@ class MangayomiRestoreService {
               }
             }
 
-            historyRepository.clearSync();
             if (history != null) {
               final historyToPut = <History>[];
               for (var element in history) {
@@ -157,7 +162,6 @@ class MangayomiRestoreService {
               }
             }
 
-            updateRepository.clearSync();
             if (updates != null) {
               final chapterMapByKey = {
                 for (var c in chapterMap.values) "${c.mangaId}_${c.name}": c,
@@ -194,12 +198,16 @@ class MangayomiRestoreService {
             trackRepository.clearPreferencesSync();
             trackRepository.putAllPreferencesSync(trackPreferences);
           }
-          sourceRepository.clearSync();
+          // Extensions, their preferences and custom buttons are kept when the
+          // backup has none, as track preferences are: the default backup
+          // options leave extensions out, and replacing with one uninstalled
+          // every extension and left each series on a source that was gone.
           if (extensions != null) {
+            sourceRepository.clearSync();
             sourceRepository.putAllSync(extensions);
           }
-          sourcePreferenceRepository.clearSync();
           if (sourcesPrefs != null) {
+            sourcePreferenceRepository.clearSync();
             sourcePreferenceRepository.putAllSync(sourcesPrefs);
           }
           settingsRepository.clearSync();
@@ -217,8 +225,8 @@ class MangayomiRestoreService {
                   .toList(),
             );
           }
-          customButtonRepository.clearSync();
           if (customButtons != null) {
+            customButtonRepository.clearSync();
             customButtonRepository.putAllSync(customButtons);
           }
         }
@@ -250,6 +258,9 @@ class MangayomiRestoreService {
               c.name == category.name && c.forItemType == category.forItemType,
         );
         if (existing != null) {
+          // The conflict sheet asks about exactly these: "delete" leaves the
+          // incoming series out of the existing category.
+          if (categoryDecisions[category.name] == false) continue;
           if (oldId != null) oldToNewCategoryId[oldId] = existing.id!;
           continue;
         }
@@ -291,10 +302,7 @@ class MangayomiRestoreService {
         final decidedSourceId = sourceDecisions[originalSourceName];
         final boundSource = decidedSourceId != null
             ? sourceRepository.getById(decidedSourceId)
-            : installedSourcesFor(tempManga.itemType).firstWhereOrNull(
-                (s) =>
-                    s.name?.toLowerCase() == originalSourceName.toLowerCase(),
-              );
+            : _installedSourceFor(tempManga, originalSourceName);
         tempManga.id = null;
         tempManga.categories = remappedCategories;
         tempManga.favorite = true;
@@ -318,7 +326,14 @@ class MangayomiRestoreService {
             ? oldToNewMangaId[tempChapter.mangaId]
             : null;
         if (newMangaId == null) continue;
-        if (!newMangaIds.contains(newMangaId)) continue;
+        // A series already in the library gets the chapters it lacks, as the
+        // confirmation counts them; the URL check below leaves its own
+        // chapters, with their read and download state, as they are. One
+        // without a URL can't be told from its own (the preview doesn't count
+        // it), and every merge of the same backup added it again.
+        if (tempChapter.url == null && !newMangaIds.contains(newMangaId)) {
+          continue;
+        }
         final existingUrls = existingUrlsByMangaId.putIfAbsent(
           newMangaId,
           () => chapterRepository
@@ -353,6 +368,24 @@ class MangayomiRestoreService {
         if (newChapterId == null || newMangaId == null) continue;
         final chapterRef = chapterRepository.findByIdSync(newChapterId);
         if (chapterRef == null) continue;
+        // A series has one history row, which reading updates in place: a
+        // series already read here keeps its own, moved on to the backup's
+        // chapter only when that was read later.
+        if (!newMangaIds.contains(newMangaId)) {
+          final existing = historyRepository.findFirstByMangaId(newMangaId);
+          if (existing != null) {
+            final existingDate = int.tryParse(existing.date ?? '') ?? 0;
+            final backupDate = int.tryParse(tempHistory.date ?? '') ?? 0;
+            if (backupDate <= existingDate) continue;
+            existing
+              ..date = tempHistory.date
+              ..chapterId = newChapterId
+              ..chapter.value = chapterRef;
+            historyRepository.putSync(existing);
+            existing.chapter.saveSync();
+            continue;
+          }
+        }
         tempHistory.id = null;
         tempHistory.mangaId = newMangaId;
         tempHistory.chapterId = newChapterId;
@@ -362,22 +395,46 @@ class MangayomiRestoreService {
     }
 
     if (updates != null) {
+      final addedChapterIds = oldToNewChapterId.values.toSet();
       for (final tempUpdate in updates) {
         final newMangaId = tempUpdate.mangaId != null
             ? oldToNewMangaId[tempUpdate.mangaId]
             : null;
-        if (newMangaId == null || !newMangaIds.contains(newMangaId)) continue;
+        if (newMangaId == null) continue;
         final chapter = chapterRepository.findByMangaIdAndName(
           newMangaId,
           tempUpdate.chapterName,
         );
         if (chapter == null) continue;
+        // On a series already in the library, only the chapters this merge
+        // added: its own may already be listed in Updates.
+        if (!newMangaIds.contains(newMangaId) &&
+            !addedChapterIds.contains(chapter.id)) {
+          continue;
+        }
         tempUpdate.id = null;
         tempUpdate.mangaId = newMangaId;
         updateRepository.putSync(tempUpdate..chapter.value = chapter);
         tempUpdate.chapter.saveSync();
       }
     }
+  }
+
+  /// The installed source a merged series binds to: the one the backup names
+  /// by id, then one of the same name and language, then any of that name.
+  /// A multi-language extension installs one source per language under one
+  /// name, and the first of them used to take every language's series.
+  static Source? _installedSourceFor(Manga manga, String sourceName) {
+    final installed = installedSourcesFor(manga.itemType);
+    bool sameName(Source s) =>
+        s.name?.toLowerCase() == sourceName.toLowerCase();
+    return installed.firstWhereOrNull(
+          (s) => manga.sourceId != null && s.id == manga.sourceId,
+        ) ??
+        installed.firstWhereOrNull(
+          (s) => sameName(s) && s.lang == manga.lang,
+        ) ??
+        installed.firstWhereOrNull(sameName);
   }
 
   static Settings _preserveDeviceLocalSettings(
@@ -392,6 +449,13 @@ class MangayomiRestoreService {
       ..askDownloadDestination = current.askDownloadDestination
       ..androidProxyServer = current.androidProxyServer
       ..jrePath = current.jrePath
-      ..extensionServerPath = current.extensionServerPath;
+      ..extensionServerPath = current.extensionServerPath
+      // A backup from a phone holds its 0-1 system volume, one from a desktop
+      // mpv's 0-100: what this device's player last had stays.
+      ..playerVolume = current.playerVolume
+      ..playerBrightness = current.playerBrightness
+      // A backup without cookies (the automatic snapshots leave them out)
+      // keeps the sources' current login sessions.
+      ..cookiesList = incoming.cookiesList ?? current.cookiesList;
   }
 }

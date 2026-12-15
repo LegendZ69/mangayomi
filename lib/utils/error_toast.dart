@@ -65,10 +65,11 @@ void toastError(
   Object error, {
   StackTrace? stack,
   String source = 'caught',
+  String? detail,
   int seconds = 6,
   String? message,
 }) {
-  recordError(error, stack: stack, source: source);
+  recordError(error, stack: stack, source: source, detail: detail);
   botToast(
     message ?? errorToastMessage(error),
     tone: ShioriToastTone.error,

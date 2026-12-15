@@ -22,6 +22,7 @@ class ChapterSwipe extends ConsumerStatefulWidget {
     required this.chapter,
     required this.builder,
     this.enabled = true,
+    this.canDownload = true,
   });
 
   final Chapter chapter;
@@ -34,6 +35,11 @@ class ChapterSwipe extends ConsumerStatefulWidget {
   /// Off while selecting, where a swipe would fight the selection.
   final bool enabled;
 
+  /// False where the row has no download button (a local series, a source
+  /// that is not installed): a download swipe there queued a download that
+  /// could only fail, so that direction does nothing instead.
+  final bool canDownload;
+
   @override
   ConsumerState<ChapterSwipe> createState() => _ChapterSwipeState();
 }
@@ -43,9 +49,13 @@ class _ChapterSwipeState extends ConsumerState<ChapterSwipe> {
 
   @override
   Widget build(BuildContext context) {
-    final start = ref.watch(chapterSwipeStartActionStateProvider);
-    final end = ref.watch(chapterSwipeEndActionStateProvider);
     const off = ChapterSwipeAction.disabled;
+    ChapterSwipeAction allowed(ChapterSwipeAction action) =>
+        !widget.canDownload && action == ChapterSwipeAction.download
+        ? off
+        : action;
+    final start = allowed(ref.watch(chapterSwipeStartActionStateProvider));
+    final end = allowed(ref.watch(chapterSwipeEndActionStateProvider));
     final direction = !widget.enabled || (start == off && end == off)
         ? DismissDirection.none
         : start == off
@@ -66,8 +76,14 @@ class _ChapterSwipeState extends ConsumerState<ChapterSwipe> {
         if (mounted) setState(() {});
         return false; // Don't dismiss, snap back
       },
-      background: _background(context, start, Alignment.centerLeft),
-      secondaryBackground: _background(context, end, Alignment.centerRight),
+      // Directional: a start-to-end swipe goes leftwards in a right-to-left
+      // language, and uncovers the right-hand side first.
+      background: _background(context, start, AlignmentDirectional.centerStart),
+      secondaryBackground: _background(
+        context,
+        end,
+        AlignmentDirectional.centerEnd,
+      ),
       child: Builder(builder: widget.builder),
     );
   }
@@ -75,7 +91,7 @@ class _ChapterSwipeState extends ConsumerState<ChapterSwipe> {
   Widget _background(
     BuildContext context,
     ChapterSwipeAction action,
-    Alignment alignment,
+    AlignmentGeometry alignment,
   ) {
     final c = context.shiori.color;
     final (ShioriStatus, IconData)? look = switch (action) {

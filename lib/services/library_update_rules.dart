@@ -43,6 +43,11 @@ class LibraryUpdateRules {
       !skipUnread &&
       !skipNotStarted;
 
+  /// Whether [allows] looks at the chapters at all: loading every series'
+  /// chapters is the costly part of a large library's update, and a category
+  /// or status rule does not need them.
+  bool get readsChapters => skipUnread || skipNotStarted;
+
   /// Whether [manga], whose chapters are [chapters], is updated.
   bool allows(Manga manga, List<Chapter> chapters) {
     if (manga.categories?.any(skippedCategoryIds.contains) ?? false) {

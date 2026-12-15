@@ -20,12 +20,16 @@ class FetchGate {
     }
     final completer = Completer<void>();
     _waiting.add(completer);
+    // The slot is handed over by release() without being freed, so nothing
+    // can take it between the release and this waiter resuming.
     await completer.future;
-    _active++;
   }
 
   void release() {
-    _active--;
-    if (_waiting.isNotEmpty) _waiting.removeAt(0).complete();
+    if (_waiting.isNotEmpty) {
+      _waiting.removeAt(0).complete();
+    } else {
+      _active--;
+    }
   }
 }

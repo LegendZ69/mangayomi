@@ -17,30 +17,40 @@ class AppLogger {
   static const _maxPending = 200;
   static final List<String> _pending = [];
 
-  /// Initialize the logger
-  static Future<void> init() async {
+  /// Initialize the logger. [enabled] is what the Logs switch was just set
+  /// to: its settings write is still queued, so reading it back here would
+  /// still find the old value. At launch it is left out and read.
+  static Future<void> init({bool? enabled}) async {
     if (_initialized || _busy) return;
     _busy = true;
     try {
-      final enabled =
-          (await settingsRepository.currentAsync)?.enableLogs ?? false;
+      enabled ??= (await settingsRepository.currentAsync)?.enableLogs ?? false;
       if (!enabled) {
         _pending.clear();
         return;
       }
-      final storage = StorageProvider();
-      final directory = await storage.getDefaultDirectory();
-      _logFile = File(path.join(directory!.path, 'logs.txt'));
+      // The folder can be out of reach (no all-files access on Android, a
+      // denied Documents folder on macOS): the logger then stays off, rather
+      // than failing the switch and the rest of the launch with it.
+      try {
+        final storage = StorageProvider();
+        final directory = await storage.getDefaultDirectory();
+        _logFile = File(path.join(directory!.path, 'logs.txt'));
 
-      if (await _logFile!.exists() && await _logFile!.length() > 100 * 1024) {
-        await _logFile!.delete();
+        if (await _logFile!.exists() && await _logFile!.length() > 100 * 1024) {
+          await _logFile!.delete();
+        }
+
+        if (!await _logFile!.exists()) {
+          await _logFile!.create(recursive: true);
+        }
+
+        _sink = _logFile!.openWrite(mode: FileMode.append);
+      } catch (e) {
+        _logFile = null;
+        log('Logger could not open its file: $e', logLevel: LogLevel.error);
+        return;
       }
-
-      if (!await _logFile!.exists()) {
-        await _logFile!.create(recursive: true);
-      }
-
-      _sink = _logFile!.openWrite(mode: FileMode.append);
       _initialized = true;
 
       for (final line in _pending) {

@@ -120,6 +120,48 @@ class DownloadRepository {
     });
   });
 
+  /// Marks [chapters] as downloaded, for files found on disk with no record:
+  /// a complete record, linked to its chapter as [enqueue] links one. A
+  /// chapter that has a record by now (queued since it was looked at) keeps
+  /// it. Returns how many were marked.
+  Future<int> markDownloaded(List<Chapter> chapters) => dbWriteQueue.run(() {
+    return isar.writeTxnSync(() {
+      var marked = 0;
+      for (final chapter in chapters) {
+        final id = chapter.id;
+        if (id == null || isar.downloads.getSync(id) != null) continue;
+        final current = isar.chapters.getSync(id);
+        if (current == null) continue;
+        final download = Download(
+          id: id,
+          succeeded: 100,
+          failed: 0,
+          total: 100,
+          isDownload: true,
+          isStartDownload: false,
+        )..chapter.value = current;
+        isar.downloads.putSync(download);
+        download.chapter.saveSync();
+        marked++;
+      }
+      return marked;
+    });
+  });
+
+  /// Removes the records of [ids] that still say downloaded, for files no
+  /// longer on disk. One started again since it was looked at is kept.
+  Future<void> unmarkDownloaded(List<int> ids) => dbWriteQueue.run(() {
+    isar.writeTxnSync(() {
+      for (final id in ids) {
+        final download = isar.downloads.getSync(id);
+        if (download?.isDownload != true || download?.isStartDownload == true) {
+          continue;
+        }
+        isar.downloads.deleteSync(id);
+      }
+    });
+  });
+
   // Escape hatch for download-rooted read transactions too specific to name.
   Future<T> transaction<T>(T Function() body) =>
       dbWriteQueue.run(() => isar.txnSync(body));

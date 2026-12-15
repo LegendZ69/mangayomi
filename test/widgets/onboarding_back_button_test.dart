@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +20,12 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 /// MaterialApp has neither, which is why the first attempt at this could not
 /// tell a working guard from a decorative one.
 void main() {
+  /// What the app last told the platform about back, as WidgetsApp passes it
+  /// on to Android: whether the framework wants the press at all.
+  bool? canHandlePop;
+
   Future<void> pump(WidgetTester tester) async {
+    canHandlePop = null;
     tester.view.physicalSize = const Size(400, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -43,7 +50,14 @@ void main() {
               GoRoute(path: '/', builder: (_, _) => const SizedBox.shrink()),
             ],
           ),
-          builder: (context, child) => const OnboardingScreen(),
+          builder: (context, child) =>
+              NotificationListener<NavigationNotification>(
+                onNotification: (notification) {
+                  canHandlePop = notification.canHandlePop;
+                  return false;
+                },
+                child: const OnboardingScreen(),
+              ),
         ),
       ),
     );
@@ -75,6 +89,39 @@ void main() {
     await systemBack(tester);
     // Still here, and the app has not been left from behind an unfinished
     // first run.
+    expect(find.text('Choose your language'), findsOneWidget);
+  });
+
+  testWidgets('tells Android that back is handled here', (tester) async {
+    await pump(tester);
+    // Otherwise Android never sends the press and leaves the app instead.
+    expect(canHandlePop, isTrue);
+
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(canHandlePop, isTrue);
+  });
+
+  testWidgets('closes a dialog on top before going back a step', (
+    tester,
+  ) async {
+    await pump(tester);
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    // As the restore flow puts up its questions.
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.text('Welcome to Mangayomi')),
+        builder: (_) => const AlertDialog(content: Text('Import mode')),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await systemBack(tester);
+    expect(find.text('Import mode'), findsNothing);
+    expect(find.text('Welcome to Mangayomi'), findsOneWidget);
+
+    await systemBack(tester);
     expect(find.text('Choose your language'), findsOneWidget);
   });
 }

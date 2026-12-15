@@ -38,7 +38,47 @@ void main() {
     expect(videos[1].quality, 'German Voe: 480p');
     expect(videos[1].url, 'https://cdn.example/video/480/index.m3u8');
   });
+
+  // Older mirrors inline the payload as a quoted base64 literal: plain JSON
+  // after `wc0`, reversed JSON in a bare variable.
+  for (final (name, page, playlist) in [
+    ('wc0', _wc0Page, 'https://cdn.example/legacy/master.m3u8'),
+    ('reversed', _reversedPage, 'https://cdn.example/reversed1/master.m3u8'),
+  ]) {
+    test('extracts videos from the legacy $name payload', () async {
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        return switch (request.url.toString()) {
+          'https://voe.example/e/legacy' => http.Response(page, 200),
+          _ when request.url.toString() == playlist => http.Response(
+            _masterPlaylist,
+            200,
+          ),
+          _ => http.Response('not found', 404),
+        };
+      });
+
+      final videos = await VoeExtractor(client: client)
+          .videosFromUrl('https://voe.example/e/legacy', null);
+
+      expect(requests, contains(Uri.parse(playlist)));
+      expect(videos, hasLength(2));
+    });
+  }
 }
+
+const _wc0Page = '''
+<script>
+  var wc0 = 'eyJmaWxlIjoiaHR0cHM6Ly9jZG4uZXhhbXBsZS9sZWdhY3kvbWFzdGVyLm0zdTgifQ==';
+</script>
+''';
+
+const _reversedPage = '''
+<script>
+  var a = 'fSI4dTNtLnJldHNhbS8xZGVzcmV2ZXIvZWxwbWF4ZS5uZGMvLzpzcHR0aCI6ImVsaWYiew==';
+</script>
+''';
 
 const _redirectPage = '''
 <script>

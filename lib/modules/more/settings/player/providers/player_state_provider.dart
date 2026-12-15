@@ -200,6 +200,35 @@ class RememberPlayerBrightnessState extends _$RememberPlayerBrightnessState {
   }
 }
 
+/// Whether each episode starts at the speed the last one ended with.
+@riverpod
+class RememberPlayerSpeedState extends _$RememberPlayerSpeedState {
+  @override
+  bool build() {
+    return settingsRepository.current.rememberPlayerSpeed ?? false;
+  }
+
+  void set(bool value) {
+    state = value;
+    settingsRepository.update((s) => s.rememberPlayerSpeed = value);
+  }
+}
+
+/// How long the player's controls stay up, in seconds; null is the
+/// player's own default (see controlsHideDelay).
+@riverpod
+class PlayerControlsHideDelayState extends _$PlayerControlsHideDelayState {
+  @override
+  int? build() {
+    return settingsRepository.current.playerControlsHideDelay;
+  }
+
+  void set(int value) {
+    state = value;
+    settingsRepository.update((s) => s.playerControlsHideDelay = value);
+  }
+}
+
 /// The player's fit, kept from one episode to the next (#996).
 @riverpod
 class PlayerVideoFitState extends _$PlayerVideoFitState {

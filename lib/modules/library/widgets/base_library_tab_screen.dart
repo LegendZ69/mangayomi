@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
 import 'package:mangayomi/modules/main_view/widgets/nav_group_switcher.dart';
 import 'package:mangayomi/modules/widgets/collapsing_header.dart';
 import 'package:shiori/shiori.dart';
@@ -136,6 +137,31 @@ abstract class BaseLibraryTabScreenState<T extends ConsumerStatefulWidget>
   /// Called whenever the active tab type changes.
   void onTabChanged(ItemType type) {}
 
+  /// What Cmd/Ctrl+R or F5 does on this screen; nothing by default.
+  void onRefreshShortcut() {}
+
+  /// The desktop keys, while this screen is on show: the search, and
+  /// [onRefreshShortcut].
+  void _onAppShortcut(AppShortcut shortcut) {
+    switch (shortcut) {
+      case AppShortcut.find:
+        if (!isSearch) setState(() => isSearch = true);
+      case AppShortcut.escape:
+        // As the search field's own back arrow.
+        if (isSearch) {
+          setState(() => isSearch = false);
+          textEditingController.clear();
+        }
+      case AppShortcut.refresh:
+        onRefreshShortcut();
+      case AppShortcut.back ||
+          AppShortcut.selectAll ||
+          AppShortcut.settings ||
+          AppShortcut.showShortcuts:
+        break;
+    }
+  }
+
   @override
   void dispose() {
     for (final subscription in _visibilitySubscriptions) {
@@ -209,6 +235,7 @@ abstract class BaseLibraryTabScreenState<T extends ConsumerStatefulWidget>
 
   @override
   Widget build(BuildContext context) {
+    listenAppShortcuts(context, ref, _onAppShortcut, shellRoute: navRoute);
     _applyVisibleTabTypes(
       _computeVisibleTabTypes(
         ref.watch(hideItemsStateProvider),

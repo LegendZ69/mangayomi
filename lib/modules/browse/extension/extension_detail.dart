@@ -15,7 +15,6 @@ import 'package:mangayomi/modules/browse/sources/widgets/source_list_tile.dart';
 import 'package:mangayomi/modules/widgets/entry_badge_chip.dart';
 import 'package:mangayomi/modules/browse/widgets/extension_server_warning_banner.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
-import 'package:mangayomi/services/get_source_preference.dart';
 import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_provider.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/utils/language.dart';
@@ -31,8 +30,13 @@ class ExtensionDetail extends ConsumerStatefulWidget {
 }
 
 class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
-  late Source source = sourceRepository.getById(widget.source.id!)!;
-  late List<SourcePreference>? sourcePreference = () {
+  // The row can be gone: an uninstalled local or obsolete extension is
+  // deleted, while the source screen that opened this page still shows it.
+  late Source source =
+      sourceRepository.getById(widget.source.id!) ?? widget.source;
+  late List<SourcePreference>? sourcePreference = _preferencesOf(source);
+
+  static List<SourcePreference>? _preferencesOf(Source source) {
     try {
       if (source.sourceCodeLanguage == SourceCodeLanguage.mihon &&
           source.preferenceList != null) {
@@ -40,13 +44,25 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
             .map((e) => SourcePreference.fromJson(e))
             .toList();
       }
-      return getSourcePreference(source: source)
-          .map((e) => getSourcePreferenceEntry(e.key!, source.id!))
-          .toList();
+      return currentSourcePreferences(source);
     } catch (e) {
       return null;
     }
-  }();
+  }
+
+  /// Takes the source as the code editor left it: [edited], what it returns
+  /// when closed with its own arrow, or else the row. It saves as it goes,
+  /// and can be left without a result (Android back, an edge swipe, the
+  /// mouse's back button, or opened from the error banner).
+  void _reload([Source? edited]) {
+    final fresh = edited ?? sourceRepository.getById(source.id!);
+    if (fresh == null || !mounted) return;
+    setState(() {
+      source = fresh;
+      sourcePreference = _preferencesOf(fresh);
+    });
+  }
+
   Future<void> _launchInBrowser(Uri url) async {
     if (!await ExternalBrowser.open(url.toString())) {
       throw 'Could not launch $url';
@@ -78,10 +94,11 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
               const ExtensionServerWarningBanner(),
             _Header(source: source),
             // In developer mode, what failed in the source's code.
-            SourceCodeErrorBanner(source: source),
+            SourceCodeErrorBanner(source: source, onCodeEdited: _reload),
             ShioriSettingsGroup(
               children: [
-                if (ref.watch(developerModeStateProvider))
+                if (ref.watch(developerModeStateProvider) &&
+                    hasEditableCode(source))
                   ShioriSettingRow(
                     icon: Symbols.code_rounded,
                     title: l10n.edit_code,
@@ -91,19 +108,7 @@ class _ExtensionDetailState extends ConsumerState<ExtensionDetail> {
                         '/codeEditor',
                         extra: source.id,
                       );
-                      if (res != null && mounted) {
-                        setState(() {
-                          source = res as Source;
-                          sourcePreference = getSourcePreference(source: source)
-                              .map(
-                                (e) => getSourcePreferenceEntry(
-                                  e.key!,
-                                  source.id!,
-                                ),
-                              )
-                              .toList();
-                        });
-                      }
+                      _reload(res as Source?);
                     },
                   ),
                 if ((source.isLocal ?? false) &&

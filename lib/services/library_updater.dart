@@ -7,6 +7,7 @@ import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/download_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/repositories/update_repository.dart';
 import 'package:mangayomi/services/background_work/background_work.dart';
 import 'package:mangayomi/services/library_update_rules.dart';
 import 'package:mangayomi/services/update_errors_provider.dart';
@@ -32,7 +33,12 @@ class LibraryUpdateState {
 
 /// What a library update did.
 class LibraryUpdateResult {
-  const LibraryUpdateResult({this.failures = const [], this.queued = 0});
+  const LibraryUpdateResult({
+    this.failures = const [],
+    this.queued = 0,
+    this.newChapters = 0,
+    this.seriesWithNew = 0,
+  });
 
   /// The entries that failed to update.
   final List<UpdateError> failures;
@@ -40,6 +46,10 @@ class LibraryUpdateResult {
   /// New chapters added to the download queue; the queue itself is started
   /// by the caller.
   final int queued;
+
+  /// The chapters the run added to Updates, and how many series they are in.
+  final int newChapters;
+  final int seriesWithNew;
 }
 
 class LibraryUpdateNotifier extends Notifier<LibraryUpdateState> {
@@ -73,6 +83,8 @@ class LibraryUpdateNotifier extends Notifier<LibraryUpdateState> {
     final downloadNew = settings.downloadNewChapters ?? false;
     final failures = <UpdateError>[];
     var queued = 0;
+    var newChapters = 0;
+    var seriesWithNew = 0;
     BackgroundWork.begin(BackgroundWorkKind.libraryUpdate);
     try {
       for (var i = 0; i < mangaList.length; i++) {
@@ -100,6 +112,11 @@ class LibraryUpdateNotifier extends Notifier<LibraryUpdateState> {
                     chapter.id,
                 }
               : const <int?>{};
+          // A refresh writes an Update row for each unread chapter new to a
+          // series that already had some, so the rows it added are what it
+          // found: a first fetch does not count as hundreds of new chapters.
+          // Fewer rows after (duplicates consolidated) found nothing.
+          final updatesBefore = updateRepository.countByMangaId(manga.id);
           await ref.read(
             updateMangaDetailProvider(
               mangaId: manga.id,
@@ -107,6 +124,12 @@ class LibraryUpdateNotifier extends Notifier<LibraryUpdateState> {
               showToast: false,
             ).future,
           );
+          final found =
+              updateRepository.countByMangaId(manga.id) - updatesBefore;
+          if (found > 0) {
+            newChapters += found;
+            seriesWithNew++;
+          }
           if (before.isNotEmpty) {
             queued += await _queueNewChapters(manga, before);
           }
@@ -137,7 +160,12 @@ class LibraryUpdateNotifier extends Notifier<LibraryUpdateState> {
     } finally {
       BackgroundWork.end(BackgroundWorkKind.libraryUpdate);
     }
-    return LibraryUpdateResult(failures: failures, queued: queued);
+    return LibraryUpdateResult(
+      failures: failures,
+      queued: queued,
+      newChapters: newChapters,
+      seriesWithNew: seriesWithNew,
+    );
   }
 
   /// Queues the unread chapters of [manga] that are not in [before], oldest
@@ -242,7 +270,12 @@ List<Manga> filterForUpdate(
   if (rules.isEmpty) return mangaList;
   return [
     for (final manga in mangaList)
-      if (rules.allows(manga, chapterRepository.getAllByMangaId(manga.id)))
+      if (rules.allows(
+        manga,
+        rules.readsChapters
+            ? chapterRepository.getAllByMangaId(manga.id)
+            : const [],
+      ))
         manga,
   ];
 }

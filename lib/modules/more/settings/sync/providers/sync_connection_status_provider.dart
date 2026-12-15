@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/more/settings/sync/providers/sync_providers.dart';
 import 'package:mangayomi/models/sync_preference.dart';
 import 'package:mangayomi/services/http/m_client.dart';
@@ -18,9 +19,27 @@ enum SyncConnectionStatus {
 
 @riverpod
 class SyncConnectionState extends _$SyncConnectionState {
+  /// Counts the checks started. One that answers after a newer one began
+  /// was about a server or a host no longer set, or is simply older: it is
+  /// dropped. `ref.mounted` cannot tell, as the notifier outlives a rebuild.
+  int _generation = 0;
+
   @override
   SyncConnectionStatus build({required int syncId}) {
-    final prefs = ref.watch(synchingProvider(syncId: syncId));
+    // Only what is checked: a sync records its time in the same row, and
+    // checking again after each one greyed out the sync rows meanwhile.
+    ref.watch(
+      synchingProvider(syncId: syncId).select(
+        (p) => (
+          p.server,
+          p.authToken,
+          p.hostFingerprint,
+          p.hostAddresses?.join(' '),
+        ),
+      ),
+    );
+    final prefs = ref.read(synchingProvider(syncId: syncId));
+    _generation++;
     final host = _hostStatus(prefs);
     if (host != null) return host;
     final server = prefs.server ?? '';
@@ -34,6 +53,7 @@ class SyncConnectionState extends _$SyncConnectionState {
 
   void recheck() {
     final prefs = ref.read(synchingProvider(syncId: syncId));
+    _generation++;
     final host = _hostStatus(prefs);
     if (host != null) {
       state = host;
@@ -64,6 +84,7 @@ class SyncConnectionState extends _$SyncConnectionState {
   /// A sync that asks for nothing: answered when the host is there and
   /// still knows this device.
   Future<void> _checkHost(List<String> addresses, String fingerprint) async {
+    final generation = _generation;
     SyncConnectionStatus result;
     try {
       if (addresses.isEmpty) throw StateError('No host address');
@@ -84,12 +105,13 @@ class SyncConnectionState extends _$SyncConnectionState {
       // Unreachable is the answer here, shown as such: not an error.
       result = SyncConnectionStatus.unreachable;
     }
-    if (ref.mounted) state = result;
+    if (ref.mounted && generation == _generation) state = result;
   }
 
   static const _maxSafeInteger = 9007199254740991;
 
   Future<void> _check(String server, String authToken) async {
+    final generation = _generation;
     final http = MClient.init(reqcopyWith: {'useDartHttpClient': true});
     final url = server.endsWith('/')
         ? server.substring(0, server.length - 1)
@@ -115,7 +137,7 @@ class SyncConnectionState extends _$SyncConnectionState {
     } catch (_) {
       result = SyncConnectionStatus.unreachable;
     }
-    if (ref.mounted) {
+    if (ref.mounted && generation == _generation) {
       state = result;
     }
   }

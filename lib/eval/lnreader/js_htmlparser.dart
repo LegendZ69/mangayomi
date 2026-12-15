@@ -7,9 +7,25 @@ class JsHtmlParser {
   void init() {
     runtime.evaluate('''
 class Parser {
-    constructor(options = {}) {
+    // As in htmlparser2, the handlers come first and the parser's own options
+    // second; entities are decoded unless decodeEntities is false.
+    constructor(options = {}, parserOptions = {}) {
         this.options = options;
         this.buffer = '';
+        this.decodeEntities = parserOptions?.decodeEntities !== false;
+    }
+
+    decode(text) {
+        if (!this.decodeEntities || text.indexOf('&') === -1) return text;
+        return text.replace(/&(#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);/g, (match, entity) => {
+            if (entity[0] === '#') {
+                const hex = entity[1] === 'x' || entity[1] === 'X';
+                const code = parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+                return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+            }
+            const named = Parser.entities[entity];
+            return named === undefined ? match : named;
+        });
     }
 
     isVoidElement(name) {
@@ -41,27 +57,19 @@ class Parser {
         let i = 0;
         let textStart = 0;
         const len = this.buffer.length;
-        let insideQuote = null;
 
         while (i < len) {
             const ch = this.buffer[i];
 
-            // Track string literals
-            if ((ch === '"' || ch === "'")) {
-                if (insideQuote === ch) {
-                    insideQuote = null;
-                } else if (insideQuote === null) {
-                    insideQuote = ch;
-                }
-                i++;
-                continue;
-            }
-
-            if (ch === '<' && insideQuote === null) {
+            // Quotes in text are only text. Taking them for string literals,
+            // as this did, hid every tag up to the next apostrophe ("Don't").
+            // Attribute quotes are read with the attributes, and script and
+            // style bodies are skipped whole below.
+            if (ch === '<') {
                 // Emit any text before the tag
                 if (i > textStart && this.options.ontext) {
                     const text = this.buffer.slice(textStart, i);
-                    this.options.ontext(text);
+                    this.options.ontext(this.decode(text));
                 }
 
                 const tagStart = i;
@@ -77,7 +85,8 @@ class Parser {
                 const tagName = this.buffer.slice(nameStart, nameEnd);
 
                 if (isClosing) {
-                    if (this.options.onclosetag) {
+                    // A void element was closed when it opened.
+                    if (this.options.onclosetag && !this.isVoidElement(tagName.toLowerCase())) {
                         this.options.onclosetag(tagName);
                     }
                 } else {
@@ -92,6 +101,7 @@ class Parser {
                 let attrValue = '';
                 let readingAttrName = true;
                 let inAttrQuote = null;
+                let selfClosing = false;
 
                 while (i < len && this.buffer[i] !== '>') {
                     const c = this.buffer[i];
@@ -107,15 +117,12 @@ class Parser {
                         if (!isClosing && this.options.onselfclosingtag) {
                             this.options.onselfclosingtag();
                         }
-                        i += 2;
-                        textStart = i;
-                        if (this.options.onopentag) {
-                            this.options.onopentag(tagName, attrs);
-                        }
-                        if (this.options.onopentagend) {
-                            this.options.onopentagend();
-                        }
-                        continue;
+                        // The tag ends here. Going on in this loop read the
+                        // text and the next tag as attributes of this one, and
+                        // reported it open twice.
+                        selfClosing = true;
+                        i++;
+                        break;
                     }
 
                     // Parse attribute name
@@ -140,13 +147,13 @@ class Parser {
 
                             const valStart = i;
                             while (i < len && this.buffer[i] !== inAttrQuote) i++;
-                            attrValue = this.buffer.slice(valStart, i);
+                            attrValue = this.decode(this.buffer.slice(valStart, i));
                             i++; // skip closing quote
                         } else {
                             // Unquoted value
                             const valStart = i;
                             while (i < len && /[^\\s>]/.test(this.buffer[i])) i++;
-                            attrValue = this.buffer.slice(valStart, i);
+                            attrValue = this.decode(this.buffer.slice(valStart, i));
                         }
 
                         // Emit merged attribute callback
@@ -178,7 +185,25 @@ class Parser {
                     this.options.onopentagend();
                 }
 
+                // Void elements have no closing tag, so htmlparser2 closes
+                // them at once.
+                if (!isClosing && this.options.onclosetag && this.isVoidElement(tagName.toLowerCase())) {
+                    this.options.onclosetag(tagName);
+                }
+
                 textStart = i;
+
+                // A script or style body is raw text up to its closing tag:
+                // a "<" in it opens no tag.
+                if (!isClosing && !selfClosing && /^(script|style)\$/i.test(tagName)) {
+                    const end = this.buffer.toLowerCase().indexOf('</' + tagName.toLowerCase(), i);
+                    const stop = end === -1 ? len : end;
+                    if (stop > i && this.options.ontext) {
+                        this.options.ontext(this.buffer.slice(i, stop));
+                    }
+                    i = stop;
+                    textStart = stop;
+                }
             } else {
                 i++;
             }
@@ -187,7 +212,7 @@ class Parser {
         // Emit any remaining text
         if (textStart < len && this.options.ontext) {
             const text = this.buffer.slice(textStart, len);
-            this.options.ontext(text);
+            this.options.ontext(this.decode(text));
         }
     }
 
@@ -197,6 +222,17 @@ class Parser {
         }
     }
 }
+
+// The named entities sites use in titles and text; numeric ones are decoded
+// whatever their number.
+Parser.entities = {
+    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0",
+    ndash: "\u2013", mdash: "\u2014", lsquo: "\u2018", rsquo: "\u2019",
+    sbquo: "\u201a", ldquo: "\u201c", rdquo: "\u201d", bdquo: "\u201e",
+    hellip: "\u2026", bull: "\u2022", middot: "\u00b7", laquo: "\u00ab",
+    raquo: "\u00bb", copy: "\u00a9", reg: "\u00ae", trade: "\u2122",
+    deg: "\u00b0", times: "\u00d7", shy: "\u00ad", euro: "\u20ac",
+};
 ''');
   }
 }

@@ -100,14 +100,7 @@ class TvSourceRow extends StatelessWidget {
 
   void _openPopular(BuildContext context) {
     if (!isLocal) {
-      final sources = sourceRepository.getByItemType(itemType);
-      final now = DateTime.now().millisecondsSinceEpoch;
-      for (var src in sources) {
-        src
-          ..lastUsed = src.id == source.id
-          ..updatedAt = now;
-      }
-      sourceRepository.putAll(sources);
+      sourceRepository.markLastUsed(itemType, source.id);
     }
     context.push('/mangaHome', extra: (source, false));
   }
@@ -224,7 +217,6 @@ class SourceIcon extends StatelessWidget {
               width: size,
               height: size,
               errorWidget: placeholder,
-              useCustomNetworkImage: false,
             ),
     );
   }

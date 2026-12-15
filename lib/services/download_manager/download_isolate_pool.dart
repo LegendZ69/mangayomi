@@ -235,7 +235,6 @@ class DownloadIsolatePool {
       final task = _taskQueue.removeFirst();
       final workerIndex = _availableWorkers.first;
       _availableWorkers.remove(workerIndex);
-      final worker = _workers[workerIndex];
 
       if (kDebugMode) {
         print(
@@ -243,23 +242,41 @@ class DownloadIsolatePool {
         );
       }
 
+      _runTask(workerIndex, task);
+    }
+  }
+
+  Future<void> _runTask(int workerIndex, _DownloadTask task) async {
+    try {
+      var worker = _workers[workerIndex];
+      // A cancelled task's worker was killed. It is started again for the
+      // next task rather than after the cancelled one, so a start that fails
+      // fails that task, and the slot is still there for the one after it.
+      if (worker.terminated) {
+        worker = _workers[workerIndex] = await _PoolWorker.create(
+          workerIndex,
+          entryPoint: _testWorkerEntryPoint,
+        );
+        if (downloadTaskCancellation[task.taskId] == true) {
+          task.sendPort.send(Exception('Download cancelled'));
+          return;
+        }
+      }
       _runningTasks[task.taskId] = worker;
-      worker.executeTask(task).then((_) async {
-        _runningTasks.remove(task.taskId);
-        if (worker.terminated) {
-          _workers[workerIndex] = await _PoolWorker.create(
-            workerIndex,
-            entryPoint: _testWorkerEntryPoint,
-          );
-        }
-        _availableWorkers.add(workerIndex); // Worker is free again
-        if (kDebugMode) {
-          print(
-            '[DownloadPool] Worker $workerIndex finished task ${task.taskId}, available workers: ${_availableWorkers.length}',
-          );
-        }
-        _processQueue(); // Process the next task
-      });
+      await worker.executeTask(task);
+    } catch (e) {
+      task.sendPort.send(
+        DownloadPoolException('The download worker could not start', e),
+      );
+    } finally {
+      _runningTasks.remove(task.taskId);
+      _availableWorkers.add(workerIndex); // Worker is free again
+      if (kDebugMode) {
+        print(
+          '[DownloadPool] Worker $workerIndex finished task ${task.taskId}, available workers: ${_availableWorkers.length}',
+        );
+      }
+      _processQueue(); // Process the next task
     }
   }
 
@@ -605,7 +622,17 @@ Future<void> _downloadFile(
       // fileName has no extension at this point (see download_provider.dart)
       // - the real one is only knowable now that the bytes are in hand.
       final targetFile = File(path.setExtension(pageUrl.fileName!, realExt));
-      await targetFile.writeAsBytes(bytes);
+      // Written aside and renamed, as a segment is: a retry skips every page
+      // it finds, so one cut short by a pause, a quit or a full disk must not
+      // be found under the page's own name.
+      final partial = File('${targetFile.path}.part');
+      try {
+        await partial.writeAsBytes(bytes, flush: true);
+        await partial.rename(targetFile.path);
+      } catch (_) {
+        if (await partial.exists()) await partial.delete();
+        rethrow;
+      }
     } else {
       // Streaming for videos (saves RAM)
       await _withRetry(() async {

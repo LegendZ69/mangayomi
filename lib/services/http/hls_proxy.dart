@@ -182,6 +182,12 @@ class HlsProxyService {
         return;
       }
       session.touch();
+      // Moved to the end, so the cap in [createUrl] evicts the session used
+      // longest ago rather than the oldest created: that was often the one
+      // playing.
+      _sessions
+        ..remove(token)
+        ..[token] = session;
 
       final encodedTarget = request.uri.queryParameters['url'];
       if (encodedTarget == null) throw const FormatException('Missing URL');
@@ -221,7 +227,13 @@ class HlsProxyService {
           _maxPlaylistBytes,
         );
         final body = utf8.decode(bytes, allowMalformed: true);
-        final effectiveUri = upstreamResponse.request?.url ?? upstream;
+        // Relative entries resolve against the playlist's final address.
+        // The request still names the one asked for, before any redirect,
+        // and dart:io reports a redirect's Location as sent, often relative.
+        final effectiveUri = switch (upstreamResponse) {
+          http.BaseResponseWithUrl(:final url) => upstream.resolveUri(url),
+          _ => upstream,
+        };
         final rewritten = rewriteHlsPlaylist(
           body,
           effectiveUri,
@@ -247,13 +259,11 @@ class HlsProxyService {
         await request.response.addStream(upstreamResponse.stream);
       }
       await request.response.close();
-    } on FormatException {
-      await _sendBadGateway(request.response);
-    } on StateError {
-      await _sendBadGateway(request.response);
-    } on http.ClientException {
-      await _sendBadGateway(request.response);
-    } on SocketException {
+    } catch (_) {
+      // Every failure, not only the expected ones: [Stream.forEach] drops the
+      // future this returns, so anything escaping (a TLS error from an
+      // upstream certificate, the player hanging up mid-segment) was an
+      // uncaught error, and the player's request was never answered.
       await _sendBadGateway(request.response);
     }
   }
@@ -352,11 +362,15 @@ class HlsProxyService {
       response.statusCode = HttpStatus.badGateway;
       response.headers.contentType = ContentType.text;
       response.write('Unable to load the HLS resource');
-    } on StateError {
+    } catch (_) {
       // The upstream stream can fail after headers have already been sent.
       // Closing the local response is the only safe recovery at that point.
     }
-    await response.close();
+    try {
+      await response.close();
+    } catch (_) {
+      // The player has already hung up: nobody is left to answer.
+    }
   }
 }
 

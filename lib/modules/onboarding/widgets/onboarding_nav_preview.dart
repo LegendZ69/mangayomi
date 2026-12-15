@@ -19,9 +19,9 @@ class OnboardingNavPreview extends StatelessWidget {
   final bool merged;
 
   static const _icons = {
-    ItemType.manga: Symbols.collections_bookmark_rounded,
+    ItemType.manga: Symbols.book_rounded,
     ItemType.anime: Symbols.video_library_rounded,
-    ItemType.novel: Symbols.local_library_rounded,
+    ItemType.novel: Symbols.auto_stories_rounded,
   };
 
   @override

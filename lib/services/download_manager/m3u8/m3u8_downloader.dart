@@ -88,6 +88,13 @@ class M3u8Downloader {
       _log("Total TS files to download: ${tsList.length}");
 
       final (key, iv) = await _getM3u8KeyAndIv(m3u8Body, playlistUri);
+      // Whether the initialization segment is encrypted depends on where its
+      // tag stands, and guessing wrong saves a video that does not play.
+      if (key != null && tsList.firstOrNull?.name == 'TS_0') {
+        throw M3u8DownloaderException(
+          'Encrypted fMP4 streams are not supported',
+        );
+      }
       if (key != null) _log("TS Key found");
       if (iv != null) _log("TS IV found");
       if (mediaSequence != null) _log("Media sequence: $mediaSequence");
@@ -101,16 +108,20 @@ class M3u8Downloader {
   Future<void> download(void Function(DownloadProgress) onProgress) async {
     // Do not repeat the episode title: Windows directory enumeration can fail
     // on the resulting long path even when segment writes succeeded.
-    final tempDir = path.join(
-      path.dirname(fileName),
-      m3u8TempDirectoryName('${chapter.id}:$m3u8Url'),
-    );
+    final seriesDir = path.dirname(fileName);
+    final tempName = m3u8TempDirectoryName(chapter.id, m3u8Url);
+    final tempDir = path.join(seriesDir, tempName);
+    // What an earlier attempt left under another link (most are signed and
+    // expire) or another variant: nothing resumes from it any more.
+    deleteM3u8TempDirectories(seriesDir, chapter.id, except: tempName);
     await Directory(tempDir).create(recursive: true);
 
     try {
       final (tsList, key, iv, mediaSequence) = await _getTsList();
 
-      if (tsList.isEmpty) {
+      final withInit = tsList.firstOrNull?.name == 'TS_0';
+      final mediaCount = tsList.length - (withInit ? 1 : 0);
+      if (mediaCount == 0) {
         throw M3u8DownloaderException('Playlist contains no media segments');
       }
       final tsListToDownload = await _filterExistingSegments(tsList, tempDir);
@@ -124,11 +135,13 @@ class M3u8Downloader {
         iv,
         mediaSequence,
         onProgress,
+        mediaCount: mediaCount,
+        withInit: withInit,
       );
       for (var element in subtitles ?? <Track>[]) {
         final subtitlesBase = subDownloadDir ?? downloadDir;
         final subtitleFile = File(
-          path.join('${subtitlesBase}_subtitles', '${element.label}.srt'),
+          path.join('${subtitlesBase}_subtitles', subtitleFileName(element)),
         );
         if (subtitleFile.existsSync()) {
           _log('Subtitle file already exists: ${element.label}');
@@ -139,21 +152,37 @@ class M3u8Downloader {
           _log('Warning: No subtitle file: ${element.label}');
           continue;
         }
-        subtitleFile.createSync(recursive: true);
-        if (element.file!.startsWith("http")) {
-          final response = await _withRetry(
-            () =>
-                httpClient.get(Uri.parse(element.file ?? ''), headers: headers),
-          );
-          if (response.statusCode != 200) {
-            _log('Warning: Failed to download subtitle file: ${element.label}');
-            continue;
+        // The video is complete by now: a subtitle that cannot be had is a
+        // warning, not a failed download. And it is written only once it is
+        // in hand, so that a later attempt does not find an empty one and
+        // skip it.
+        try {
+          if (element.file!.startsWith("http")) {
+            final response = await _withRetry(
+              () => httpClient.get(
+                Uri.parse(element.file ?? ''),
+                headers: headers,
+              ),
+            );
+            if (response.statusCode != 200) {
+              _log(
+                'Warning: Failed to download subtitle file: ${element.label}',
+              );
+              continue;
+            }
+            subtitleFile.parent.createSync(recursive: true);
+            await subtitleFile.writeAsBytes(response.bodyBytes, flush: true);
+            _log('Subtitle file downloaded: ${element.label}');
+          } else {
+            subtitleFile.parent.createSync(recursive: true);
+            await subtitleFile.writeAsString(element.file!, flush: true);
+            _log('Subtitle file written: ${element.label}');
           }
-          _log('Subtitle file downloaded: ${element.label}');
-          await subtitleFile.writeAsBytes(response.bodyBytes);
-        } else {
-          _log('Subtitle file written: ${element.label}');
-          await subtitleFile.writeAsString(element.file!);
+        } catch (e) {
+          _log('Warning: Failed to save subtitle file ${element.label}: $e');
+          try {
+            if (subtitleFile.existsSync()) subtitleFile.deleteSync();
+          } catch (_) {}
         }
       }
     } catch (e) {
@@ -182,8 +211,10 @@ class M3u8Downloader {
     Uint8List? key,
     Uint8List? iv,
     int? mediaSequence,
-    void Function(DownloadProgress) onProgress,
-  ) async {
+    void Function(DownloadProgress) onProgress, {
+    required int mediaCount,
+    required bool withInit,
+  }) async {
     final completer = Completer<void>();
     final taskId = 'm3u8_${chapter.id}';
 
@@ -213,7 +244,13 @@ class M3u8Downloader {
       onComplete: () async {
         try {
           // Merge the segments after downloading
-          await _mergeSegments(fileName, tempDir, totalSegments, onProgress);
+          await _mergeSegments(
+            fileName,
+            tempDir,
+            mediaCount,
+            onProgress,
+            withInit: withInit,
+          );
 
           // Clean up the temporary directory
           if (await Directory(tempDir).exists()) {
@@ -247,11 +284,12 @@ class M3u8Downloader {
     String outputFile,
     String tempDir,
     int totalSegments,
-    void Function(DownloadProgress) onProgress,
-  ) async {
+    void Function(DownloadProgress) onProgress, {
+    required bool withInit,
+  }) async {
     _log('Merging segments...');
     try {
-      await _mergeTsToMp4(outputFile, tempDir, totalSegments);
+      await _mergeTsToMp4(outputFile, tempDir, totalSegments, withInit);
       onProgress.call(
         DownloadProgress(
           1,
@@ -270,9 +308,12 @@ class M3u8Downloader {
     String fileName,
     String directory,
     int total,
+    bool withInit,
   ) async {
     try {
-      await Isolate.run(() => mergeM3u8Segments(fileName, directory, total));
+      await Isolate.run(
+        () => mergeM3u8Segments(fileName, directory, total, withInit: withInit),
+      );
     } catch (e) {
       throw M3u8DownloaderException('Failed to merge TS files', e);
     }
@@ -305,15 +346,36 @@ class M3u8Downloader {
   List<TsInfo> _parseTsList(Uri playlistUri, String body) {
     final lines = body.split('\n');
     final tsList = <TsInfo>[];
+    String? initUrl;
     var index = 0;
 
     for (final rawLine in lines) {
       final line = rawLine.trim();
+      if (line.toUpperCase().startsWith('#EXT-X-MAP:')) {
+        // fMP4 media segments carry no header of their own: merged without
+        // the initialization segment ahead of them, they do not play. Only
+        // one whole file can go there; anything else is refused rather than
+        // saved as a video that does not play.
+        final map = m3u8TagAttributes(line);
+        final uri = map['URI'];
+        if (uri == null || map.containsKey('BYTERANGE')) {
+          throw M3u8DownloaderException('Unsupported EXT-X-MAP: $line');
+        }
+        final url = resolveM3u8Reference(playlistUri.toString(), uri);
+        if (initUrl != null && initUrl != url) {
+          throw M3u8DownloaderException(
+            'Streams with more than one EXT-X-MAP are not supported',
+          );
+        }
+        initUrl = url;
+        continue;
+      }
       if (line.isEmpty || line.startsWith('#')) continue;
       index++;
       final tsUrl = resolveM3u8Reference(playlistUri.toString(), line);
       tsList.add(TsInfo('TS_$index', tsUrl));
     }
+    if (initUrl != null) tsList.insert(0, TsInfo('TS_0', initUrl));
     return tsList;
   }
 
@@ -323,43 +385,48 @@ class M3u8Downloader {
   ) async {
     try {
       for (final line in m3u8Body.split('\n')) {
-        if (!line.contains('#EXT-X-KEY')) continue;
+        if (!line.trim().toUpperCase().startsWith('#EXT-X-KEY:')) continue;
 
-        final (keyUrl, iv) = _extractKeyAttributes(line, playlistUri);
-        if (keyUrl == null) break;
-
-        final response = await _withRetry(
-          () => httpClient.get(Uri.parse(keyUrl), headers: headers),
-        );
-        if (response.statusCode == 200) {
-          return (Uint8List.fromList(response.bodyBytes), iv);
+        final attributes = m3u8TagAttributes(line);
+        final method = attributes['METHOD']?.toUpperCase() ?? 'NONE';
+        if (method == 'NONE') continue;
+        // Anything but a key that was fetched would save the segments as
+        // they came, which is ciphertext recorded as a finished video.
+        if (method != 'AES-128') {
+          throw M3u8DownloaderException('Unsupported encryption: $method');
         }
+        final uri = attributes['URI'];
+        if (uri == null) {
+          throw M3u8DownloaderException('AES-128 key without a URI');
+        }
+        final keyUrl = resolveM3u8Reference(playlistUri.toString(), uri);
+        final ivText = attributes['IV'];
+        final iv = ivText == null
+            ? null
+            : Uint8List.fromList(
+                hex.decode(
+                  ivText.replaceFirst(RegExp('^0x', caseSensitive: false), ''),
+                ),
+              );
+
+        final response = await _withRetry(() async {
+          final response = await httpClient.get(
+            Uri.parse(keyUrl),
+            headers: headers,
+          );
+          if (response.statusCode != 200) {
+            throw M3u8DownloaderException(
+              'Key request answered HTTP ${response.statusCode}',
+            );
+          }
+          return response;
+        });
+        return (Uint8List.fromList(response.bodyBytes), iv);
       }
       return (null, null);
     } catch (e) {
       throw M3u8DownloaderException('Failed to get m3u8 key and IV', e);
     }
-  }
-
-  (String?, Uint8List?) _extractKeyAttributes(String content, Uri playlistUri) {
-    final keyPattern = RegExp(
-      r'#EXT-X-KEY:METHOD=AES-128(?:,URI="([^"]+)")?(?:,IV=0x([A-F0-9]+))?',
-      caseSensitive: false,
-    );
-    final match = keyPattern.firstMatch(content);
-    if (match == null) return (null, null);
-
-    String? uri = match.group(1);
-    if (uri != null) {
-      uri = resolveM3u8Reference(playlistUri.toString(), uri);
-    }
-
-    final ivStr = match.group(2);
-    final iv = ivStr != null
-        ? Uint8List.fromList(hex.decode(ivStr.replaceFirst('0x', '')))
-        : null;
-
-    return (uri, iv);
   }
 
   int? _extractMediaSequence(String content) {
@@ -440,21 +507,65 @@ class M3u8DownloaderException implements Exception {
       'M3u8DownloaderException: $message${originalError != null ? ' ($originalError)' : ''}';
 }
 
+/// The attributes of a playlist tag such as `#EXT-X-KEY`, by name and with
+/// their quotes taken off. Servers write them in any order.
+Map<String, String> m3u8TagAttributes(String line) {
+  final list = line.substringAfter(':');
+  return {
+    for (final match in RegExp(
+      r'([A-Z0-9-]+)=("[^"]*"|[^,]*)',
+      caseSensitive: false,
+    ).allMatches(list))
+      match.group(1)!.toUpperCase(): match.group(2)!.startsWith('"')
+          ? match.group(2)!.substring(1, match.group(2)!.length - 1)
+          : match.group(2)!.trim(),
+  };
+}
+
+/// The start of the name of every temporary folder of chapter [chapterId].
+String m3u8TempDirectoryPrefix(int? chapterId) => '.tmp_hls_${chapterId}_';
+
 /// Short, source-specific name prevents long Windows paths and mixing variants.
-String m3u8TempDirectoryName(String url) =>
-    '.tmp_hls_${sha256.convert(utf8.encode(url)).toString().substring(0, 16)}';
+/// It starts with the chapter's [m3u8TempDirectoryPrefix], so that what an
+/// episode left behind can be found once nothing will resume from it.
+String m3u8TempDirectoryName(int? chapterId, String url) =>
+    '${m3u8TempDirectoryPrefix(chapterId)}'
+    '${sha256.convert(utf8.encode(url)).toString().substring(0, 16)}';
+
+/// Deletes the temporary folders chapter [chapterId] has in
+/// [seriesDirectory], but the one named [except]. Synchronous, so that no
+/// download of the chapter can start between the caller's checks and this.
+void deleteM3u8TempDirectories(
+  String seriesDirectory,
+  int? chapterId, {
+  String? except,
+}) {
+  final prefix = m3u8TempDirectoryPrefix(chapterId);
+  try {
+    final directory = Directory(seriesDirectory);
+    if (!directory.existsSync()) return;
+    for (final entity in directory.listSync()) {
+      final name = path.basename(entity.path);
+      if (entity is Directory && name.startsWith(prefix) && name != except) {
+        entity.deleteSync(recursive: true);
+      }
+    }
+  } catch (_) {}
+}
 
 Future<void> mergeM3u8Segments(
   String output,
   String directory,
-  int total,
-) async {
+  int total, {
+  bool withInit = false,
+}) async {
   if (total <= 0) throw StateError('No segments to merge');
   final partial = File('$output.part');
   final sink = partial.openWrite();
   try {
     try {
-      for (var index = 1; index <= total; index++) {
+      // TS_0 is the initialization segment of an fMP4 stream.
+      for (var index = withInit ? 0 : 1; index <= total; index++) {
         final file = File(path.join(directory, 'TS_$index.ts'));
         if (!await file.exists() || await file.length() == 0) {
           throw StateError('Missing or empty segment $index');

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
@@ -19,6 +20,8 @@ import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/repositories/update_repository.dart';
 import 'package:mangayomi/services/backup_password_storage.dart';
+import 'package:mangayomi/utils/error_toast.dart';
+import 'package:mangayomi/utils/localized_message.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/share.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -72,13 +75,28 @@ Future<void> doBackUp(
         ],
       );
     }
-  } catch (e) {
-    if (context?.mounted ?? false) {
-      botToast(
-        "Backup failed: $e",
-        tone: ShioriToastTone.error,
-        second: 7,
-        maxLines: 3,
+  } catch (e, s) {
+    if (context != null) {
+      recordError(e, stack: s, source: 'backup');
+      if (context.mounted) {
+        botToast(
+          "Backup failed: $e",
+          tone: ShioriToastTone.error,
+          second: 7,
+          maxLines: 3,
+        );
+      }
+    } else {
+      // An automatic backup: nobody is waiting on it, and one that failed
+      // in silence failed the same way at every later run while the user
+      // believed their library was being backed up.
+      toastError(
+        e,
+        stack: s,
+        source: 'auto_backup',
+        message: localizedMessage(
+          (l10n) => l10n.auto_backup_failed(errorToastMessage(e)),
+        ),
       );
     }
   }
@@ -89,6 +107,7 @@ Future<String> writeMangayomiBackupZip({
   required String directory,
   int compressionLevel = 6,
   bool encrypt = true,
+  bool includeCookies = true,
 }) async {
   Map<String, dynamic> datas = {};
   datas.addAll({"version": "2"});
@@ -119,7 +138,15 @@ Future<String> writeMangayomiBackupZip({
     datas.addAll({"updates": res});
   }
   if (list.contains(6)) {
-    final res = settingsRepository.getAll().map((e) => e.toJson()).toList();
+    final res = settingsRepository
+        .getAll()
+        .map(
+          // The sources' login sessions, left out on request: a restore
+          // without them keeps the device's own.
+          (e) =>
+              includeCookies ? e.toJson() : (e.toJson()..remove('cookiesList')),
+        )
+        .toList();
     datas.addAll({"settings": res});
   } else {
     final setting = Settings()..themeIsDark = isTv;
@@ -165,14 +192,52 @@ Future<String> writeMangayomiBackupZip({
   final name =
       'mangayomi_${DateTime.now().toString().replaceAll(regExp, '_').replaceAll(' ', '_')}';
   final backupFilePath = p.join(directory, "$name.backup.db");
-  final file = File(backupFilePath);
-
-  await file.writeAsString(jsonEncode(datas));
   final zipPath = p.join(directory, "$name.backup");
-  final zipEncoder = ZipFileEncoder(password: encryptionPassword);
-  zipEncoder.create(zipPath, level: compressionLevel);
-  await zipEncoder.addFile(file);
-  await zipEncoder.close();
-  file.delete();
+  await writeBackupZipInBackground(
+    datas,
+    backupFilePath,
+    zipPath,
+    compressionLevel,
+    encryptionPassword,
+  );
   return zipPath;
 }
+
+/// Encodes, writes and zips the backup on a worker isolate.
+///
+/// A cover set by hand or read from a local file is a byte list, which JSON
+/// spells out number by number: a library of imported series made hundreds of
+/// megabytes of text, and encoding and compressing it here froze the app for
+/// seconds at every automatic backup and before every merge. A function of its
+/// own, so the closure sent to the isolate holds these values and nothing else
+/// of the caller's.
+@visibleForTesting
+Future<void> writeBackupZipInBackground(
+  Map<String, dynamic> datas,
+  String backupFilePath,
+  String zipPath,
+  int compressionLevel,
+  String? encryptionPassword,
+) => Isolate.run(() async {
+  final file = File(backupFilePath);
+  var zipCreated = false;
+  var zipped = false;
+  try {
+    await file.writeAsString(jsonEncode(datas));
+    final zipEncoder = ZipFileEncoder(password: encryptionPassword);
+    zipEncoder.create(zipPath, level: compressionLevel);
+    zipCreated = true;
+    await zipEncoder.addFile(file);
+    await zipEncoder.close();
+    zipped = true;
+  } finally {
+    // Awaited, and whether or not zipping worked (a full disk, a folder that
+    // went away): the isolate ends with this function, and the unzipped copy,
+    // password included, must not be left behind.
+    if (file.existsSync()) await file.delete();
+    // A zip cut short opens as a corrupt backup.
+    if (zipCreated && !zipped && File(zipPath).existsSync()) {
+      await File(zipPath).delete();
+    }
+  }
+});

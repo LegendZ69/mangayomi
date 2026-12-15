@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:developer';
 import 'dart:io';
 import 'dart:async';
@@ -9,8 +10,17 @@ import 'package:mangayomi/models/video.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/services/http/rhttp/src/model/settings.dart';
 import 'package:mangayomi/services/download_manager/download_isolate_pool.dart';
+import 'package:mangayomi/services/download_manager/download_retry.dart';
 import 'package:mangayomi/services/download_manager/m3u8/models/download.dart';
+import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:path/path.dart' as path;
+
+/// The file [track] is kept in, inside an episode's subtitles folder. The
+/// label comes from the site: a `/` in it made a folder the player never
+/// looks in, or with `..` a file outside the downloads, and a `:` is no name
+/// on Windows.
+String subtitleFileName(Track track) =>
+    '${'${track.label}'.replaceForbiddenCharacters('_')}.srt';
 
 /// Map to allow cancellation of downloads
 final isolateChapsSendPorts = <String?, dynamic>{};
@@ -72,6 +82,9 @@ class MDownloader {
             e,
           );
         }
+        // Not at once: a server that refused was refused again a moment
+        // later.
+        await Future.delayed(retryDelay(attempts));
       }
     }
   }
@@ -83,24 +96,49 @@ class MDownloader {
       // Download subtitles (on the main isolate, no need for pool)
       for (var element in subtitles ?? <Track>[]) {
         final subtitleFile = File(
-          path.join('${subDownloadDir}_subtitles', '${element.label}.srt'),
+          path.join('${subDownloadDir}_subtitles', subtitleFileName(element)),
         );
         if (subtitleFile.existsSync()) {
           _log('Subtitle file already exists: ${element.label}');
           continue;
         }
         _log('Downloading subtitle file: ${element.label}');
-        subtitleFile.createSync(recursive: true);
-        final response = await _withRetryStatic(
-          () => httpClient.get(Uri.parse(element.file ?? '')),
-          3,
-        );
-        if (response.statusCode != 200) {
-          _log('Warning: Failed to download subtitle file: ${element.label}');
+        final file = element.file;
+        if (file == null || file.trim().isEmpty) {
+          _log('Warning: No subtitle file: ${element.label}');
           continue;
         }
-        _log('Subtitle file downloaded: ${element.label}');
-        await subtitleFile.writeAsBytes(response.bodyBytes);
+        // The video is complete by now: a subtitle that cannot be had is a
+        // warning, not a failed download. And it is written only once it is
+        // in hand, so that a later attempt does not find an empty one and
+        // skip it. As in M3u8Downloader, text that is no link is the
+        // subtitle itself.
+        try {
+          final List<int> bytes;
+          if (file.startsWith('http')) {
+            final response = await _withRetryStatic(
+              () => httpClient.get(Uri.parse(file)),
+              3,
+            );
+            if (response.statusCode != 200) {
+              _log(
+                'Warning: Failed to download subtitle file: ${element.label}',
+              );
+              continue;
+            }
+            bytes = response.bodyBytes;
+          } else {
+            bytes = utf8.encode(file);
+          }
+          subtitleFile.parent.createSync(recursive: true);
+          await subtitleFile.writeAsBytes(bytes, flush: true);
+          _log('Subtitle file downloaded: ${element.label}');
+        } catch (e) {
+          _log('Warning: Failed to save subtitle file ${element.label}: $e');
+          try {
+            if (subtitleFile.existsSync()) subtitleFile.deleteSync();
+          } catch (_) {}
+        }
       }
     } catch (e) {
       throw MDownloaderException('Download failed', e);

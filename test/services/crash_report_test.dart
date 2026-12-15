@@ -31,6 +31,65 @@ void main() {
       },
     );
 
+    test('a downloaded file keeps where it was, not what it was', () {
+      // As dart:io and the downloader word them: the series and the chapter
+      // are folders and file names below the app's own folders.
+      final samples = {
+        "FileSystemException: Cannot delete file, path = '/Users/a/Documents/"
+                "Mangayomi/downloads/Manga/Src (EN)/JoJo's Bizarre Adventure/"
+                "Chapter 1.cbz' (OS Error: Permission denied, errno = 13)":
+            "path = '~/Documents/Mangayomi/downloads/Manga/.../*.cbz' (OS "
+            'Error: Permission denied, errno = 13)',
+        'DownloadPoolException: Failed to process file: /storage/emulated/0/'
+                'Mangayomi/downloads/Manga/Src (EN)/One Piece/Chapter 1/0012':
+            'file: /storage/emulated/0/Mangayomi/downloads/Manga/...',
+        // Unquoted, with an apostrophe and a chapter of several words.
+        "DownloadPoolException: Failed to process file: /storage/emulated/0/"
+                "Mangayomi/downloads/Manga/Src (EN)/JoJo's Bizarre Adventure/"
+                'Chapter 12 The Reunion/0012 (ClientException: closed, '
+                'uri=https://host.test/a/b)':
+            'file: /storage/emulated/0/Mangayomi/downloads/Manga/... '
+            '(ClientException: closed, uri=https://host.test/...)',
+        'PathNotFoundException: /var/mobile/Containers/Data/Application/'
+                '4F1C-UUID/Documents/downloads/Anime/Src (EN)/One Piece/'
+                'Episode 1.mp4 (OS Error)':
+            '/var/mobile/Containers/Data/Application/.../Documents/downloads/'
+            'Anime/.../*.mp4 (OS Error)',
+        r"path = 'D:\Comics\One Piece\Chapter 1.cbz'": r"path = 'D:\...\*.cbz'",
+      };
+      for (final MapEntry(key: error, value: kept) in samples.entries) {
+        final out = redact(error);
+        for (final name in [
+          'One',
+          'Piece',
+          'JoJo',
+          'Bizarre',
+          'Chapter',
+          'Reunion',
+          'Episode',
+        ]) {
+          expect(out, isNot(contains(name)), reason: out);
+        }
+        expect(out, contains(kept));
+      }
+    });
+
+    test('code, routes and plain words are not taken for paths', () {
+      for (final text in [
+        '#0 main (package:mangayomi/main.dart:12:5)',
+        'GoException: no routes for location: /library',
+        'Read 1/2 pages, and/or more',
+      ]) {
+        expect(redact(text), text);
+      }
+    });
+
+    test('a url loses the user and password before its host', () {
+      final out = redact('Failed to load https://u:secret@example.test/x.jpg');
+      expect(out, isNot(contains('secret')));
+      expect(out, contains('https://example.test/...'));
+    });
+
     test('anything credential-shaped is removed, not just masked in part', () {
       final out = redact(
         '{cookie: cf_clearance=abc123, authorization: Bearer x}',
@@ -64,6 +123,39 @@ void main() {
         describeLikelyCause('UnimplementedError: Sharing files not supported'),
         contains('not implemented'),
       );
+    });
+
+    group('an image from the extension server', () {
+      // As the image loader writes them, after redaction kept the host.
+      const unknown =
+          'Bad state: Failed to load https://127.0.0.1:53211/... Cause: HTTP '
+          '404 from the extension server: Image not found';
+      const upstream =
+          'Bad state: Failed to load https://127.0.0.1:53211/... Cause: HTTP '
+          '500 from the extension server: Extension image request to '
+          'cdn.example failed with HTTP 403';
+      const unreachable =
+          'Bad state: Failed to load https://127.0.0.1:53211/... Cause: no '
+          'answer from the extension server (SocketException: Connection '
+          'refused)';
+
+      test('names the server, not the network or the headers', () {
+        expect(describeLikelyCause(unknown), contains('restarted'));
+        expect(describeLikelyCause(upstream), contains("source's answer"));
+        expect(describeLikelyCause(unreachable), contains('not running'));
+        expect(
+          describeLikelyCause(
+            'Bad state: Failed to load https://127.0.0.1:59185/...',
+          ),
+          contains('local extension server'),
+        );
+      });
+
+      test('is still an expected failure, not a bug', () {
+        for (final error in [unknown, upstream, unreachable]) {
+          expect(isExpectedFailure(error), isTrue, reason: error);
+        }
+      });
     });
 
     test('stays quiet rather than guessing at something it does not know', () {
@@ -118,7 +210,7 @@ void main() {
       },
     );
 
-    test('identical errors are folded into one useful entry', () {
+    test('identical errors are folded into one useful entry', () async {
       for (var i = 0; i < 3; i++) {
         CrashReports.record(
           source: 'FlutterError',
@@ -129,8 +221,86 @@ void main() {
 
       expect(CrashReports.reports, hasLength(1));
       expect(CrashReports.latest!.occurrences, 3);
+      await Future<void>.delayed(CrashReports.flushDelay * 2);
       final stored = jsonDecode(file().readAsStringSync()) as Map;
       expect((stored['reports'] as List).single['occurrences'], 3);
+    });
+
+    test(
+      'loopback extension-server errors across ephemeral ports fold into one entry',
+      () {
+        CrashReports.record(
+          source: 'FlutterError',
+          error: 'Bad state: Failed to load http://127.0.0.1:59185/image/a',
+          screen: '/MangaLibrary',
+        );
+        CrashReports.record(
+          source: 'FlutterError',
+          error: 'Bad state: Failed to load http://127.0.0.1:51546/image/b',
+          screen: '/MangaLibrary',
+        );
+
+        expect(CrashReports.reports, hasLength(1));
+        expect(CrashReports.latest!.occurrences, 2);
+      },
+    );
+
+    test('recent-failure cooldown memos are not recorded as new errors', () {
+      CrashReports.record(
+        source: 'FlutterError',
+        error: StateError(
+          'Failed to load http://127.0.0.1:59185/image/a recently; not retried yet.',
+        ),
+        screen: '/MangaLibrary',
+      );
+      expect(CrashReports.reports, isEmpty);
+    });
+
+    test(
+      'a storm of expected failures is written once, not per failure',
+      () async {
+        // Each write is synchronous and flushed, on the UI thread: a chapter
+        // whose every page fails used to pay for one per page.
+        for (var i = 0; i < 200; i++) {
+          CrashReports.record(
+            source: 'FlutterError',
+            error: 'Bad state: Failed to load https://example.test/image.jpg',
+          );
+        }
+        expect(file().existsSync(), false, reason: 'nothing written yet');
+
+        await Future<void>.delayed(CrashReports.flushDelay * 2);
+
+        final stored = jsonDecode(file().readAsStringSync()) as Map;
+        expect((stored['reports'] as List).single['occurrences'], 200);
+      },
+    );
+
+    test('an app failure is written at once', () {
+      CrashReports.record(
+        source: 'FlutterError',
+        error: 'Bad state: Failed to load https://example.test/image.jpg',
+      );
+      CrashReports.record(source: 'FlutterError', error: 'Null check operator');
+
+      // The process may not live to write it later; the expected failure
+      // waiting before it goes along.
+      final stored = jsonDecode(file().readAsStringSync()) as Map;
+      expect(stored['reports'], hasLength(2));
+    });
+
+    testWidgets('nothing waits to be written before there is a file', (
+      tester,
+    ) async {
+      // A widget test never calls init: a write left waiting would be a
+      // timer still pending when it ends, failing every such test that
+      // records an expected failure.
+      CrashReports.resetForTest();
+      CrashReports.record(
+        source: 'FlutterError',
+        error: 'Bad state: Failed to load https://example.test/image.jpg',
+      );
+      expect(CrashReports.reports, hasLength(1));
     });
 
     test('the same generic message on different screens stays separate', () {
@@ -182,7 +352,56 @@ void main() {
         contains('DB init failed'),
       );
       expect(File(p.join(fresh.path, 'crash_reports.json')).existsSync(), true);
+      expect(CrashReports.hasUnseen, true, reason: 'it is still to be shown');
     });
+
+    test('a folder nothing has created yet is created', () async {
+      CrashReports.resetForTest();
+      final missing = Directory(p.join(directory.path, 'not', 'yet'));
+      await CrashReports.init(missing);
+
+      CrashReports.record(source: 'test', error: 'Null check operator');
+
+      expect(
+        File(p.join(missing.path, 'crash_reports.json')).existsSync(),
+        true,
+      );
+    });
+
+    test('the history an earlier build kept elsewhere is read', () async {
+      CrashReports.record(source: 'test', error: 'from before');
+      CrashReports.markReported(CrashReports.latest!);
+      CrashReports.resetForTest();
+      final moved = Directory(p.join(directory.path, 'diagnostics'));
+
+      await CrashReports.init(moved, legacyDirectory: directory);
+
+      expect(CrashReports.latest?.error, 'from before');
+      expect(CrashReports.wasReported(CrashReports.latest!), true);
+      expect(file().existsSync(), true, reason: 'the old file is left');
+    });
+
+    test(
+      'an error while the history is read neither erases nor triples it',
+      () async {
+        CrashReports.record(source: 'test', error: 'from before');
+        CrashReports.markReported(CrashReports.latest!);
+        CrashReports.resetForTest();
+
+        final loading = CrashReports.init(directory); // not awaited, as in main
+        CrashReports.record(source: 'test', error: 'Null check operator');
+        await loading;
+
+        expect(CrashReports.reports.map((e) => e.error), [
+          'from before',
+          'Null check operator',
+        ]);
+        expect(CrashReports.latest!.occurrences, 1);
+        expect(CrashReports.wasReported(CrashReports.reports.first), true);
+        final stored = jsonDecode(file().readAsStringSync()) as Map;
+        expect(stored['reports'], hasLength(2));
+      },
+    );
   });
 
   group('an expected failure', () {

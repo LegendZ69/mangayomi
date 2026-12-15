@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
 import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/settings_search.dart';
@@ -11,22 +12,25 @@ import 'package:mangayomi/modules/more/widgets/list_tile_widget.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = l10nLocalizations(context);
+    void search() =>
+        showSearch(context: context, delegate: SettingsSearchDelegate(l10n!));
+    // Find on the keyboard searches the settings, as the bar's button does.
+    listenAppShortcuts(context, ref, (shortcut) {
+      if (shortcut == AppShortcut.find) search();
+    });
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n!.settings),
         actions: [
           IconButton(
             tooltip: l10n.search_settings,
-            onPressed: () => showSearch(
-              context: context,
-              delegate: SettingsSearchDelegate(l10n),
-            ),
+            onPressed: search,
             icon: const Icon(Symbols.search_rounded),
           ),
         ],
@@ -130,6 +134,14 @@ class SettingsScreen extends StatelessWidget {
                   icon: Symbols.cloud_sync_rounded,
                   onTap: () => context.push('/sync'),
                 ),
+                if (isDesktop)
+                  ListTileWidget(
+                    title: 'Better Koharu GCP',
+                    subtitle:
+                        'Configure Koharu project bridge, sync destination, and badges',
+                    icon: Symbols.translate_rounded,
+                    onTap: () => context.push('/koharuSettings'),
+                  ),
               ],
             ),
             ShioriSettingsGroup(

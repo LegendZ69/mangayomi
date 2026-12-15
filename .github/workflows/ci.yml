@@ -131,7 +131,7 @@ jobs:
         run: flutter pub get
 
       - name: Build debug APK
-        run: flutter build apk --debug
+        run: flutter build apk --debug --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.head_ref || github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Upload Android debug artifact
         uses: actions/upload-artifact@v4.6.2
@@ -183,7 +183,7 @@ jobs:
         run: flutter pub get
 
       - name: Build debug TV APK
-        run: flutter build apk --debug
+        run: flutter build apk --debug --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.head_ref || github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Upload Android TV debug artifact
         uses: actions/upload-artifact@v4.6.2
@@ -222,7 +222,7 @@ jobs:
         run: flutter pub get
 
       - name: Build debug iOS
-        run: flutter build ios --debug --no-codesign
+        run: flutter build ios --debug --no-codesign --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.head_ref || github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Upload iOS debug artifact
         uses: actions/upload-artifact@v4.6.2
@@ -261,7 +261,7 @@ jobs:
           cd macos
           pod update
           cd ..
-          flutter build macos --debug --verbose
+          flutter build macos --debug --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.head_ref || github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Upload macOS debug artifact
         uses: actions/upload-artifact@v4.6.2
@@ -296,7 +296,7 @@ jobs:
         run: flutter pub get
 
       - name: Build debug Windows
-        run: flutter build windows --debug
+        run: flutter build windows --debug --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.head_ref || github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Upload Windows debug artifact
         uses: actions/upload-artifact@v4.6.2
@@ -340,7 +340,7 @@ jobs:
         run: flutter pub get
 
       - name: Build debug Linux
-        run: flutter build linux --debug --verbose
+        run: flutter build linux --debug --verbose --dart-define=GIT_COMMIT=${{ github.sha }} --dart-define=GIT_BRANCH=${{ github.head_ref || github.ref_name }} --dart-define=BUILD_REPO=${{ github.repository }}
 
       - name: Upload Linux debug artifact
         uses: actions/upload-artifact@v4.6.2

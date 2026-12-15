@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:mangayomi/providers/incognito_mode_state_provider.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/services/secure_screen.dart';
@@ -17,6 +20,14 @@ class AppLockEnabledState extends _$AppLockEnabledState {
   }
 }
 
+/// Whether the app starts unlocked. Where the shell never locks (Linux: see
+/// main.dart) it is always unlocked, as auto-sync and scheduled library
+/// updates wait for it, and a lock enabled on another device and synced or
+/// restored here would otherwise stop them for good.
+@visibleForTesting
+bool startsUnlocked({required bool lockEnabled, required bool lockSupported}) =>
+    !lockSupported || !lockEnabled;
+
 /// Tracks whether the app is currently unlocked.
 /// Resets to false when app goes to background (if lock is enabled).
 @riverpod
@@ -25,7 +36,10 @@ class AppUnlockedState extends _$AppUnlockedState {
   bool build() {
     // If app lock is not enabled, always unlocked
     final lockEnabled = settingsRepository.current.appLockEnabled ?? false;
-    return !lockEnabled;
+    return startsUnlocked(
+      lockEnabled: lockEnabled,
+      lockSupported: !Platform.isLinux,
+    );
   }
 
   void unlock() => state = true;

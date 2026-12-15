@@ -98,6 +98,53 @@ void main() {
     expect(_location(router), '/NovelLibrary');
   });
 
+  testWidgets('disabling keeps what is under it', (tester) async {
+    // As the library does while selecting: the grid under it must not be
+    // rebuilt from scratch, back at the top.
+    final enabled = ValueNotifier(true);
+    addTearDown(enabled.dispose);
+    final router = GoRouter(
+      initialLocation: '/AnimeLibrary',
+      routes: [
+        for (final r in _libraries)
+          GoRoute(
+            path: r,
+            builder: (_, _) => Scaffold(
+              body: ValueListenableBuilder<bool>(
+                valueListenable: enabled,
+                builder: (_, on, _) => NavGroupSwipe(
+                  route: r,
+                  enabled: on,
+                  child: ListView(
+                    children: [
+                      for (var i = 0; i < 100; i++) Text('$r item $i'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+    await tester.pumpWidget(_app(router));
+    await tester.pumpAndSettle();
+
+    final list = find.byType(Scrollable);
+    await tester.drag(list, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    final scrolled = tester.state<ScrollableState>(list).position.pixels;
+    expect(scrolled, greaterThan(0));
+
+    enabled.value = false;
+    await tester.pumpAndSettle();
+    expect(tester.state<ScrollableState>(list).position.pixels, scrolled);
+
+    // And no swipe while disabled.
+    await tester.fling(list, const Offset(-300, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(_location(router), '/AnimeLibrary');
+  });
+
   testWidgets('the ends of the switcher go no further', (tester) async {
     final router = _router((r) => ListView(children: [Text('at $r')]));
     router.go('/NovelLibrary');

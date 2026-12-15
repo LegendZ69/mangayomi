@@ -25,24 +25,6 @@ import 'package:mangayomi/repositories/update_repository.dart';
 import 'package:mangayomi/services/sync/sync_wire_types.dart';
 import 'package:mangayomi_sync/mangayomi_sync.dart';
 
-// Local reader-only settings that make no sense on another device (paths,
-// device-specific proxy/JRE locations). Stripped before upload, and
-// preserved (not overwritten) when applying a pulled settings blob - see
-// SyncEntityApplier._preserveDeviceLocalSettings.
-const _deviceLocalSettingsKeys = {
-  'localFolders',
-  'namedLocalFolders',
-  'downloadLocalFolderName',
-  'askDownloadDestination',
-  'androidProxyServer',
-  'jrePath',
-  'extensionServerPath',
-  'updatesLastSeenAt',
-  'libraryLastCategoryIdMangas',
-  'libraryLastCategoryIdAnime',
-  'libraryLastCategoryIdNovel',
-};
-
 class ChangedRows {
   final List<Map<String, dynamic>> categories;
   final List<Map<String, dynamic>> manga;
@@ -52,11 +34,14 @@ class ChangedRows {
   final List<Map<String, dynamic>> updates;
   final Map<String, dynamic>? deleted;
   final Map<String, dynamic>? settings;
-  final List<ActionType> _deletionActionsToClear;
+  final List<ChangedPart> _deletionsToClear;
 
   /// Local rows left out of the upload: a value the other end would refuse,
   /// and that cannot be shortened without changing what it means.
   final List<UnsentSyncRow> unsent;
+
+  /// This device's clock just before the rows were read.
+  final int collectedAt;
 
   ChangedRows._({
     required this.categories,
@@ -67,8 +52,9 @@ class ChangedRows {
     required this.updates,
     required this.deleted,
     required this.settings,
-    required this._deletionActionsToClear,
+    required this._deletionsToClear,
     required this.unsent,
+    required this.collectedAt,
   });
 
   /// The rows made to fit what the other end takes (see [fitSyncRow]). A
@@ -84,7 +70,8 @@ class ChangedRows {
     required List<Map<String, dynamic>> updates,
     required Map<String, dynamic>? deleted,
     required Map<String, dynamic>? settings,
-    required List<ActionType> deletionActionsToClear,
+    required List<ChangedPart> deletionsToClear,
+    int? collectedAt,
   }) {
     final unsent = <UnsentSyncRow>[];
     List<Map<String, dynamic>> fit(
@@ -106,8 +93,9 @@ class ChangedRows {
       updates: fit('updates', updates),
       deleted: deleted,
       settings: settings,
-      deletionActionsToClear: deletionActionsToClear,
+      deletionsToClear: deletionsToClear,
       unsent: unsent,
+      collectedAt: collectedAt ?? DateTime.now().millisecondsSinceEpoch,
     );
   }
 
@@ -115,14 +103,15 @@ class ChangedRows {
   /// plus pending local deletions.
   factory ChangedRows.collect(SyncPreference prefs, Synching notifier) {
     final since = prefs.since ?? 0;
+    final collectedAt = DateTime.now().millisecondsSinceEpoch;
 
     final deleted = <String, List<int>>{};
-    final deletionActions = <ActionType>[];
+    final deletions = <ChangedPart>[];
     void collectDeleted(String key, ActionType action) {
       final parts = notifier.getChangedParts([action]);
       final ids = parts.map((p) => p.clientId).nonNulls.toSet().toList();
       if (ids.isNotEmpty) deleted[key] = ids;
-      deletionActions.add(action);
+      deletions.addAll(parts);
     }
 
     collectDeleted('categories', ActionType.removeCategory);
@@ -170,7 +159,8 @@ class ChangedRows {
           .toList(),
       deleted: deleted.isEmpty ? null : deleted,
       settings: settingsWire,
-      deletionActionsToClear: deletionActions,
+      deletionsToClear: deletions,
+      collectedAt: collectedAt,
     );
   }
 
@@ -178,6 +168,7 @@ class ChangedRows {
   /// so it wins regardless of what the server holds. No deletions - see the
   /// comment on SyncServer._forceUpload for why.
   factory ChangedRows.collectAll({required int forcedUpdatedAt}) {
+    final collectedAt = DateTime.now().millisecondsSinceEpoch;
     final settingsWire = _settingsToWire(
       settingsRepository.current,
       forcedUpdatedAt: forcedUpdatedAt,
@@ -211,25 +202,61 @@ class ChangedRows {
           .toList(),
       deleted: null,
       settings: settingsWire,
-      deletionActionsToClear: const [],
+      deletionsToClear: const [],
+      collectedAt: collectedAt,
     );
   }
+
+  /// The `since` to keep once the sync that sent these rows is done, the
+  /// other end having answered [syncedAt].
+  ///
+  /// The next sync collects the rows changed since then. [syncedAt] is
+  /// stamped at the very end of this sync, on the other end's clock: a row
+  /// changed here while the sync ran, or within the clocks' gap after it,
+  /// is older than that and would never be sent. So never past the moment
+  /// the rows were read. The other end then sends again some rows this
+  /// device already has, which it keeps only when newer: nothing changes.
+  int sinceAfter(int syncedAt) => min(syncedAt, collectedAt);
 
   /// Splits into requests of at most [maxRows] rows per entity. `deleted`
   /// and `settings` ride along on the first request only - real-world
   /// deletion counts and the settings blob are nowhere near large enough to
   /// need batching of their own.
+  ///
+  /// The other end drops a row whose manga (or, for a history, chapter) it
+  /// does not have yet, without a word. So a row never goes before the last
+  /// request of what it belongs to: chapters, tracks and updates start in
+  /// the request with the last manga, histories in the one with the last
+  /// chapter. Within a request the other end stores the manga first, then
+  /// the chapters, then the histories.
   List<Map<String, dynamic>> chunked(int maxRows) {
     int chunkCountFor(List list) =>
         list.isEmpty ? 0 : (list.length / maxRows).ceil();
+    // The request holding the last of [list], when it starts at [start].
+    int lastOf(List list, int start) =>
+        list.isEmpty ? start : start + chunkCountFor(list) - 1;
+    final childrenStart = lastOf(manga, 0);
+    final historiesStart = lastOf(chapters, childrenStart);
+    final entities = <String, List<Map<String, dynamic>>>{
+      'categories': categories,
+      'manga': manga,
+      'chapters': chapters,
+      'tracks': tracks,
+      'histories': histories,
+      'updates': updates,
+    };
+    final startOf = {
+      'categories': 0,
+      'manga': 0,
+      'chapters': childrenStart,
+      'tracks': childrenStart,
+      'histories': historiesStart,
+      'updates': childrenStart,
+    };
     final chunkCount = [
-      chunkCountFor(categories),
-      chunkCountFor(manga),
-      chunkCountFor(chapters),
-      chunkCountFor(tracks),
-      chunkCountFor(histories),
-      chunkCountFor(updates),
-    ].reduce(max);
+      for (final MapEntry(:key, :value) in entities.entries)
+        if (value.isNotEmpty) startOf[key]! + chunkCountFor(value),
+    ].fold<int>(0, max);
     if (chunkCount == 0) {
       return [
         {
@@ -239,20 +266,16 @@ class ChangedRows {
       ];
     }
 
-    List<Map<String, dynamic>> slice(List<Map<String, dynamic>> list, int i) {
-      final start = i * maxRows;
-      if (start >= list.length) return const [];
+    List<Map<String, dynamic>> slice(String entity, int i) {
+      final list = entities[entity]!;
+      final start = (i - startOf[entity]!) * maxRows;
+      if (start < 0 || start >= list.length) return const [];
       return list.sublist(start, min(start + maxRows, list.length));
     }
 
     return List.generate(chunkCount, (i) {
       final fields = <String, dynamic>{
-        'categories': slice(categories, i),
-        'manga': slice(manga, i),
-        'chapters': slice(chapters, i),
-        'tracks': slice(tracks, i),
-        'histories': slice(histories, i),
-        'updates': slice(updates, i),
+        for (final entity in entities.keys) entity: slice(entity, i),
       };
       if (i == 0) {
         if (deleted != null) fields['deleted'] = deleted;
@@ -263,8 +286,10 @@ class ChangedRows {
   }
 
   Future<void> clearUploaded(Synching notifier) async {
-    if (_deletionActionsToClear.isEmpty) return;
-    await notifier.clearChangedParts(_deletionActionsToClear, true);
+    if (_deletionsToClear.isEmpty) return;
+    // Only what was read for this sync: a deletion recorded while it ran
+    // has not been sent, and waits for the next one.
+    await notifier.clearSentChangedParts(_deletionsToClear);
   }
 }
 
@@ -446,7 +471,7 @@ Map<String, dynamic> _settingsToWire(
   json['updatedAt'] = forcedUpdatedAt ?? json['updatedAt'] ?? 0;
   // Session cookies are device/login-specific, never worth syncing.
   json['cookiesList'] = [];
-  for (final key in _deviceLocalSettingsKeys) {
+  for (final key in deviceLocalSettingsKeys) {
     json.remove(key);
   }
   return {'data': json, 'updatedAt': json['updatedAt']};

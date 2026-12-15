@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/reader_common/key_bindings.dart';
+import 'package:mangayomi/modules/novel/utils/chapter_edges.dart';
 import 'package:mangayomi/modules/novel/utils/reading_time.dart';
+import 'package:mangayomi/modules/novel/widgets/novel_chapter_edge_pill.dart';
+import 'package:mangayomi/modules/reader_common/providers/chapter_display.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/services/volume_keys.dart';
 import 'package:mangayomi/modules/reader_common/utils/reader_orientation.dart';
@@ -18,6 +22,7 @@ import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/modules/reader_common/mixins/reader_gestures.dart';
 import 'package:mangayomi/modules/reader_common/widgets/auto_scroll_button.dart';
+import 'package:mangayomi/modules/reader_common/widgets/idle_pointer.dart';
 import 'package:mangayomi/modules/reader_common/widgets/reader_app_bar.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/modules/novel/novel_reader_controller_provider.dart';
@@ -39,7 +44,6 @@ import 'package:mangayomi/services/get_html_content.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/system_ui.dart';
-import 'package:mangayomi/utils/utils.dart';
 import 'package:mangayomi/router/push_router.dart';
 import 'package:mangayomi/services/external_browser.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -49,9 +53,20 @@ import 'package:mangayomi/modules/reader_common/mixins/reader_auto_scroll.dart';
 class NovelReaderView extends ConsumerWidget {
   final int chapterId;
   NovelReaderView({super.key, required this.chapterId});
-  late final Chapter chapter = chapterRepository.getById(chapterId);
+
+  /// Null when the row is gone: a list built before a library update merged
+  /// it away, or a chapter removed meanwhile, can still hand its id over.
+  late final Chapter? chapter = chapterRepository.findForReadingSync(chapterId);
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final chapter = this.chapter;
+    if (chapter == null) {
+      return Scaffold(
+        backgroundColor: context.shiori.color.ink0,
+        appBar: AppBar(title: const Text(''), leading: const BackButton()),
+        body: ErrorState(detail: 'Chapter #$chapterId not found'),
+      );
+    }
     final result = ref.watch(getHtmlContentProvider(chapter: chapter));
 
     return NovelWebView(chapter: chapter, result: result);
@@ -120,23 +135,71 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       offset = scrollController.offset;
       maxOffset = scrollController.position.maxScrollExtent;
       rebuildDetail.add(offset);
+      if (_isContinuousMode()) {
+        atChapterEnd.value = isAtScrollEnd(offset, maxOffset);
+      }
     }
   }
+
+  /// Holds a "next page" at the end for a moment before it leaves the
+  /// chapter, so a quick run of presses does not skip one.
+  final _endGate = ChapterEndGate();
+  void _onChapterEndChanged() => _endGate.update(atEnd: atChapterEnd.value);
+
+  /// The previous chapter pill, shown for a moment when the start of the
+  /// chapter is pushed against; never when a chapter simply opens.
+  final _showPreviousPill = ValueNotifier(false);
+  Timer? _previousPillTimer;
+
+  void _revealPreviousPill() {
+    if (_isView || !readerController.hasPreviousChapter) return;
+    _showPreviousPill.value = true;
+    _previousPillTimer?.cancel();
+    _previousPillTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) _showPreviousPill.value = false;
+    });
+  }
+
+  /// The next chapter as the series' list names it, or null on the last
+  /// chapter. Worked out once, when the end is first shown: finding it
+  /// sorts the whole chapter list.
+  late final String? _nextChapterName = readerController.hasNextChapter
+      ? chapterDisplayName(
+          readerController.getNextChapter(),
+          readerController.getManga(),
+          context.l10n,
+          byNumber: ref
+              .read(chapterNumberDisplayProvider)
+              .contains(readerController.getManga().id),
+        )
+      : null;
+  bool _endShown = false;
+
+  /// The reader holding the wakelock, the volume keys, the orientation and
+  /// the brightness: the last one opened, as in the manga reader. A chapter
+  /// switch replaces the route, and the old reader's dispose runs after the
+  /// new one has taken them: it gives them back only if it still holds
+  /// them. None holds them once the holder is gone.
+  static State? _screenHolder;
 
   @override
   void dispose() {
     _readingStopwatch.stop();
     WidgetsBinding.instance.removeObserver(this);
-    VolumeKeys.disable();
-    releaseReaderOrientation();
-    applyReaderScreenBrightness(-1);
-    updatePaginatedOffsetBeforeDispose(_readerMode);
-    readerController.setChapterOffset(offset, maxOffset, true);
-    readerController.setHistoryUpdate(
-      elapsedSeconds: _readingStopwatch.elapsed.inSeconds,
-    );
+    final holdsScreen = _screenHolder == null || identical(_screenHolder, this);
+    if (holdsScreen) {
+      _screenHolder = null;
+      VolumeKeys.disable();
+      releaseReaderOrientation();
+      applyReaderScreenBrightness(-1);
+    }
+    _saveChapterOffset();
+    _saveHistory();
     scrollController.removeListener(onScroll);
     scrollController.dispose();
+    _previousPillTimer?.cancel();
+    _showPreviousPill.dispose();
+    atChapterEnd.removeListener(_onChapterEndChanged);
     rebuildDetail.close();
     disposeAutoScroll();
     _autoScroll.removeListener(onAutoScrollChanged);
@@ -154,16 +217,60 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     if (discordReaderSession != null) {
       unawaited(discordRpc?.endReaderSession(discordReaderSession));
     }
-    WakelockPlus.disable();
+    if (holdsScreen) WakelockPlus.disable();
+    // After the last save above: the controller retains this chapter
+    // against consolidation until it goes.
+    readerController.keepAliveLink?.close();
     super.dispose();
+  }
+
+  /// Writes where the reader stands, once it stands somewhere. Closed while
+  /// the chapter loads or fails, or while the saved place is still being
+  /// scrolled back to, the offsets are not where the reader was, and would
+  /// overwrite it.
+  Future<void> _saveChapterOffset() async {
+    if (!scrolled) return;
+    updatePaginatedOffsetBeforeDispose(_readerMode);
+    await readerController.setChapterOffset(offset, maxOffset, true);
+  }
+
+  /// The reading time already in history, so a session written in parts
+  /// (away, then closed) is counted once.
+  int _historySeconds = 0;
+
+  Future<void> _saveHistory() {
+    final seconds = _readingStopwatch.elapsed.inSeconds;
+    final unsaved = seconds - _historySeconds;
+    _historySeconds = seconds;
+    return readerController.setHistoryUpdate(elapsedSeconds: unsaved);
+  }
+
+  /// A desktop quit (Cmd+Q, the last window closed): [dispose] does not run
+  /// when the process exits, so the place and the session are written here.
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    try {
+      await Future.wait([_saveChapterOffset(), _saveHistory()]);
+    } catch (_) {
+      // A write that fails must not keep the app from quitting: a throw
+      // here answers the exit request with an error, not with exit.
+    }
+    return AppExitResponse.exit;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final keepOn = ref.read(keepScreenOnReaderStateProvider);
-    if (state == AppLifecycleState.paused ||
+    // Hidden too: a minimised window, which on desktop never gets paused.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _readingStopwatch.stop();
+      // The system may end the app while it is away, and dispose() does not
+      // run then: the place and the session are written now, as the manga
+      // reader keeps its page.
+      _saveChapterOffset();
+      _saveHistory();
       if (keepOn) {
         WakelockPlus.disable();
       }
@@ -220,9 +327,11 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     readerController = ref.read(
       novelReaderControllerProvider(chapter: chapter).notifier,
     );
+    _screenHolder = this;
     WidgetsBinding.instance.addObserver(this);
     _readingStopwatch.start();
     _autoScroll.addListener(onAutoScrollChanged);
+    atChapterEnd.addListener(_onChapterEndChanged);
     _initWakelock();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -265,7 +374,11 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       value = await windowManager.isFullScreen();
       setFullScreen(value: !value);
     }
-    ref.read(fullScreenReaderStateProvider.notifier).set(!value!);
+    if (!mounted) return;
+    // Off the desktop there is no window to ask (a tablet's keyboard): the
+    // setting itself says whether the reader is full screen.
+    final bool isOn = value ?? ref.read(fullScreenReaderStateProvider);
+    ref.read(fullScreenReaderStateProvider.notifier).set(!isOn);
   }
 
   late final _autoScroll = ValueNotifier(
@@ -350,14 +463,40 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       ),
       bindings: ref.watch(keyBindingsStateProvider),
     ).wrapWithKeyboardListener(
-      child: NotificationListener<ScrollNotification>(
+      child: NotificationListener<Notification>(
         onNotification: (notification) {
+          // A chapter shorter than the screen, or a new font size, moves the
+          // end without a scroll. Whichever view changed, the page is asked.
+          if (notification is ScrollMetricsNotification) {
+            if (_isContinuousMode() && scrollController.hasClients) {
+              atChapterEnd.value = isAtScrollEnd(
+                scrollController.offset,
+                scrollController.position.maxScrollExtent,
+              );
+            }
+            return false;
+          }
+          if (notification is! ScrollNotification) return false;
           if (notification is ScrollStartNotification) {
             if (notification.dragDetails != null) {
               isUserDragging = true;
             }
           } else if (notification is ScrollEndNotification) {
             isUserDragging = false;
+          }
+          // A pull past the top of the chapter, by hand: the bounce of
+          // the continuous page, or the overscroll of the first page.
+          if (notification.depth == 0 &&
+              ((notification is ScrollUpdateNotification &&
+                      notification.dragDetails != null &&
+                      pulledPastStart(
+                        notification.metrics.pixels,
+                        notification.metrics.minScrollExtent,
+                      )) ||
+                  (notification is OverscrollNotification &&
+                      notification.dragDetails != null &&
+                      notification.overscroll < 0))) {
+            _revealPreviousPill();
           }
           if (notification is UserScrollNotification) {
             if (notification.direction == ScrollDirection.idle) {
@@ -382,8 +521,12 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                           child: Builder(
                             builder: (context) {
                               epubBook = data.$2;
-                              currentHtmlContent = data.$1;
-                              chapterMinutes = readingMinutes(data.$1);
+                              // Once per text, not on every rebuild (each
+                              // tap on the bars): it walks the whole chapter.
+                              if (!identical(currentHtmlContent, data.$1)) {
+                                currentHtmlContent = data.$1;
+                                chapterMinutes = readingMinutes(data.$1);
+                              }
 
                               final padding = ref.watch(
                                 novelReaderPaddingStateProvider,
@@ -422,13 +565,18 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                                     if (!scrolled &&
                                         mounted &&
                                         scrollController.hasClients) {
+                                      // No place yet (a restored backup can
+                                      // leave it null) is the start: a throw
+                                      // here left `scrolled` false, and the
+                                      // place was then never saved.
                                       scrollController
                                           .animateTo(
                                             scrollController
                                                     .position
                                                     .maxScrollExtent *
                                                 (double.tryParse(
-                                                      chapter.lastPageRead!,
+                                                      chapter.lastPageRead ??
+                                                          '',
                                                     ) ??
                                                     0),
                                             duration: const Duration(
@@ -538,6 +686,24 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                                                   epubBook: epubBook,
                                                 ),
                                               ),
+                                              // Room under the last lines
+                                              // for the next chapter pill.
+                                              SliverToBoxAdapter(
+                                                child: ColoredBox(
+                                                  color: parsedBackgroundColor,
+                                                  child: SizedBox(
+                                                    height:
+                                                        MediaQuery.paddingOf(
+                                                          context,
+                                                        ).bottom +
+                                                        context
+                                                            .shiori
+                                                            .density
+                                                            .minTarget +
+                                                        ShioriSpace.s32,
+                                                  ),
+                                                ),
+                                              ),
                                             ],
                                           ),
                                         ),
@@ -567,6 +733,9 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                       onPageStep: _onBtnTapped,
                       onToggleUi: _isViewFunction,
                     ),
+                    // Over the page, under the bars: a still pointer hides.
+                    if (isDesktop)
+                      Positioned.fill(child: IdlePointer(active: !_isView)),
                     _appBar(),
                     _bottomBar(backgroundColor, effectivePageMode),
                     ReaderAutoScrollButton(
@@ -578,23 +747,28 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
                         _autoScroll.value = !_autoScroll.value;
                       },
                     ),
-                    if (ttsSupported && showTts && currentHtmlContent != null)
-                      Positioned(
-                        // Just above the panel while it is shown.
-                        bottom: _isView
-                            ? novelBottomBarHeightAbove(context)
-                            : 0,
-                        left: 0,
-                        right: 0,
-                        child: TtsPlayerBar(
-                          htmlContent: currentHtmlContent!,
-                          onClose: () {
-                            if (mounted) {
-                              setState(() => showTts = false);
-                            }
-                          },
-                        ),
+                    _previousChapterPill(),
+                    Positioned(
+                      // Just above the panel while it is shown.
+                      bottom: _isView ? novelBottomBarHeightAbove(context) : 0,
+                      left: 0,
+                      right: 0,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _nextChapterPill(clearOfEdge: !_ttsBarShown),
+                          if (_ttsBarShown)
+                            TtsPlayerBar(
+                              htmlContent: currentHtmlContent!,
+                              onClose: () {
+                                if (mounted) {
+                                  setState(() => showTts = false);
+                                }
+                              },
+                            ),
+                        ],
                       ),
+                    ),
                   ],
                 );
               },
@@ -648,7 +822,66 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     Navigator.pop(context);
   }
 
+  bool get _ttsBarShown =>
+      ttsSupported && showTts && currentHtmlContent != null;
+
+  /// At the end of the chapter, the way on: the next chapter, or back to
+  /// the series after the last one. Hidden while the bars are shown, whose
+  /// panel has its own buttons.
+  Widget _nextChapterPill({required bool clearOfEdge}) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: atChapterEnd,
+      builder: (context, atEnd, _) {
+        final visible = atEnd && !_isView;
+        // Looked up the first time the end shows, then kept through the
+        // fade, so the pill does not change its words on its way out.
+        if (visible) _endShown = true;
+        final name = _endShown ? _nextChapterName : null;
+        return NovelChapterEdgePill(
+          visible: visible,
+          alignment: Alignment.bottomCenter,
+          clearOfEdge: clearOfEdge,
+          emphasized: name != null,
+          icon: name != null
+              ? Symbols.skip_next_rounded
+              : Symbols.arrow_back_rounded,
+          label: name ?? context.l10n.back_to_series,
+          trailingIcon: name != null ? Symbols.arrow_forward_rounded : null,
+          tooltip: name != null ? context.l10n.next_chapter : null,
+          onTap: () => name != null ? _goToChapter(true) : _goBack(context),
+        );
+      },
+    );
+  }
+
+  Widget _previousChapterPill() {
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _showPreviousPill,
+        builder: (context, show, _) => NovelChapterEdgePill(
+          visible: show && !_isView,
+          alignment: Alignment.topCenter,
+          icon: Symbols.skip_previous_rounded,
+          label: context.l10n.previous_chapter,
+          onTap: () => _goToChapter(false),
+        ),
+      ),
+    );
+  }
+
   void _onBtnTapped(double value) {
+    // Pressed again at the end, once the end has shown for a moment: on to
+    // the next chapter. After the last one the pill offers the way back.
+    if (value > 0 && atChapterEnd.value) {
+      if (_endGate.canAdvance && readerController.hasNextChapter) {
+        _goToChapter(true);
+      }
+      return;
+    }
+    if (value < 0 && _isAtChapterStart()) _revealPreviousPill();
     if (!_readerMode.isContinuous) {
       if (spreadController.hasClients) {
         if (value > 0) {
@@ -678,6 +911,14 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
     }
   }
 
+  bool _isAtChapterStart() {
+    if (!_readerMode.isContinuous) {
+      return currentSpreadIndex == 0 && !atChapterEnd.value;
+    }
+    return scrollController.hasClients &&
+        scrollController.offset <= scrollController.position.minScrollExtent;
+  }
+
   Widget _appBar() {
     return ReaderAppBar(
       chapter: chapter,
@@ -696,29 +937,17 @@ class _NovelWebViewState extends ConsumerState<NovelWebView>
       onWebViewPressed: (chapter.manga.value!.isLocalArchive ?? false)
           ? null
           : () async {
-              final manga = chapter.manga.value!;
-              final source = getSource(
-                manga.lang!,
-                manga.source!,
-                manga.sourceId,
-                installedOnly: true,
-              )!;
-              final url = chapter.url!.startsWith('/')
-                  ? '${source.baseUrl}/${chapter.url!}'
-                  : chapter.url!;
+              // The address as the manga reader builds it; none once the
+              // source is uninstalled, though a downloaded chapter still
+              // opens without it.
+              final data = buildWebViewData(chapter);
+              if (data == null) return;
               if (Platform.isLinux) {
                 // The chosen browser, or the system default: the reader cannot
                 // show a page on Linux, so the link leaves the app.
-                await ExternalBrowser.open(url);
+                await ExternalBrowser.open(data['url'] as String);
               } else {
-                context.push(
-                  '/mangawebview',
-                  extra: {
-                    'url': url,
-                    'sourceId': source.id.toString(),
-                    'title': chapter.name!,
-                  },
-                );
+                context.push('/mangawebview', extra: data);
               }
             },
     );

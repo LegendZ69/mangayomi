@@ -5,6 +5,7 @@ import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
+import 'package:mangayomi/utils/error_toast.dart';
 
 /// The actions that remove series from the database: what is not in the
 /// library, the library by kind, and the local library. They lived under
@@ -83,6 +84,13 @@ Future<void> _wipe(
     destructive: true,
   );
   if (!confirmed) return;
-  mangaRepository.wipeMangas(mangas);
+  // Awaited: a write the database refused (a full one refuses them all) was
+  // announced as done and surfaced as an uncaught error.
+  try {
+    await mangaRepository.wipeMangas(mangas);
+  } catch (e, s) {
+    toastError(e, stack: s, source: 'clean_database');
+    return;
+  }
   botToast(l10n.cleaned_database(mangas.length));
 }

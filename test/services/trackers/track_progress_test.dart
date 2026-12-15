@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/services/trackers/track_progress.dart';
+import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 
 Track _track({
   TrackStatus status = TrackStatus.reading,
@@ -71,5 +72,61 @@ void main() {
     expect(t.lastChapterRead, 5);
     expect(t.status, TrackStatus.onHold);
     expect(t.startedReadingDate, 0);
+  });
+
+  group('trackStatusWhileReading', () {
+    TrackStatus status(
+      ItemType type,
+      TrackerProviders tracker,
+      TrackStatus s,
+    ) => trackStatusWhileReading(
+      _track(status: s)..syncId = tracker.syncId,
+      type,
+    );
+
+    test('the local tracker reads a novel', () {
+      expect(
+        status(ItemType.novel, TrackerProviders.local, TrackStatus.planToRead),
+        TrackStatus.reading,
+      );
+      expect(
+        status(ItemType.anime, TrackerProviders.local, TrackStatus.planToWatch),
+        TrackStatus.watching,
+      );
+    });
+
+    test('an online tracker keeps a novel on its anime path', () {
+      expect(
+        status(
+          ItemType.novel,
+          TrackerProviders.anilist,
+          TrackStatus.planToWatch,
+        ),
+        TrackStatus.watching,
+      );
+      expect(
+        status(
+          ItemType.manga,
+          TrackerProviders.anilist,
+          TrackStatus.planToRead,
+        ),
+        TrackStatus.reading,
+      );
+    });
+
+    test('a repeat stays a repeat', () {
+      expect(
+        status(ItemType.manga, TrackerProviders.local, TrackStatus.reReading),
+        TrackStatus.reReading,
+      );
+      expect(
+        status(
+          ItemType.anime,
+          TrackerProviders.anilist,
+          TrackStatus.reWatching,
+        ),
+        TrackStatus.reWatching,
+      );
+    });
   });
 }

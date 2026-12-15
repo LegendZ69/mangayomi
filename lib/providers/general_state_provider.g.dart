@@ -41,7 +41,7 @@ final class CustomDnsStateProvider
   }
 }
 
-String _$customDnsStateHash() => r'0a6832804e4454c5a4cac26853b792f8b3a285cd';
+String _$customDnsStateHash() => r'218f4d0bf8c78d617d20b7998f20cadc7ed7eb54';
 
 abstract class _$CustomDnsState extends $Notifier<String> {
   String build();

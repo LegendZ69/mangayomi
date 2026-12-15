@@ -34,7 +34,8 @@ class MChapter {
     return MChapter(
       name: json['name'],
       url: json['url'],
-      dateUpload: json['dateUpload'],
+      // A JS extension may hand over Date.now() as a number.
+      dateUpload: json['dateUpload']?.toString(),
       scanlator: json['scanlator'],
       isFiller: json['isFiller'] ?? false,
       thumbnailUrl: json['thumbnailUrl'],

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/reader_interactive_region.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:shiori/shiori.dart';
 
 /// A page on its way: the accent ring filling as the bytes arrive, the share
@@ -52,14 +53,19 @@ class ReaderPageLoading extends StatelessWidget {
 /// The message used to be white text at 70 %, lost on a white or grey
 /// reader background.
 class ReaderPageError extends StatelessWidget {
-  const ReaderPageError({super.key, required this.onRetry});
+  const ReaderPageError({super.key, required this.onRetry, this.failure});
 
   final VoidCallback onRetry;
+
+  /// Why the page failed, when the loader knew: said under the title, since
+  /// Retry cannot help a page whose extension server was restarted.
+  final ImageLoadFailure? failure;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.shiori;
     final l10n = context.l10n;
+    final reason = imageFailureMessage(l10n, failure);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(ShioriSpace.s16),
@@ -82,6 +88,12 @@ class ReaderPageError extends StatelessWidget {
                   textAlign: TextAlign.center,
                   style: tokens.text.body.copyWith(color: tokens.color.fg),
                 ),
+                if (reason != null)
+                  Text(
+                    reason,
+                    textAlign: TextAlign.center,
+                    style: tokens.caption,
+                  ),
                 // The page's taps turn pages; the button keeps its own.
                 ReaderInteractiveRegion(
                   child: ShioriButton(

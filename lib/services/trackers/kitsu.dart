@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:http_interceptor/http_interceptor.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/models/manga.dart';
@@ -126,7 +127,9 @@ class Kitsu extends _$Kitsu implements BaseTracker {
     });
     if (isNew) {
       final response = await http.post(url, headers: headers, body: payload);
-      if (response.statusCode != 200) {
+      // A created entry is a 201 (JSON:API). Taking only a 200 sent every
+      // new link through the lookup below.
+      if (!_isSuccess(response.statusCode)) {
         final found = await findLibItem(track, isManga);
         if (found == null) {
           throw Exception('Could not add $type entry for ${track.mediaId}');
@@ -137,10 +140,20 @@ class Kitsu extends _$Kitsu implements BaseTracker {
       final jsonData = jsonDecode(response.body) as Map<String, dynamic>;
       track.libraryId = int.parse(jsonData['data']['id']);
     } else {
-      await http.patch(url, headers: headers, body: payload);
+      final response = await http.patch(url, headers: headers, body: payload);
+      // Refused (entry deleted on the site, token revoked, value rejected):
+      // said, so the edit is put back rather than shown as synced.
+      if (!_isSuccess(response.statusCode)) {
+        throw Exception(
+          'Kitsu update failed for ${track.mediaId}: ${response.statusCode}',
+        );
+      }
     }
     return track;
   }
+
+  static bool _isSuccess(int statusCode) =>
+      statusCode >= 200 && statusCode < 300;
 
   @override
   Future<List<TrackSearch>> search(String search, bool isManga) async {
@@ -249,24 +262,35 @@ class Kitsu extends _$Kitsu implements BaseTracker {
       ),
       accessToken,
     );
-    final data = json.decode(utf8.decode(response.bodyBytes));
+    return userDataFromResponse(
+      json.decode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>,
+      type,
+    );
+  }
 
+  /// The library entries of a `library-entries?include=<type>` answer, each
+  /// with the media it points at.
+  @visibleForTesting
+  List<TrackSearch> userDataFromResponse(
+    Map<String, dynamic> data,
+    String type,
+  ) {
     final totalChapter = type == 'manga' ? "chapterCount" : "episodeCount";
 
     final List<TrackSearch> result = [];
-    final List<dynamic> dataList = data['data'];
-    final List<dynamic> includedList = data['included'];
-    for (int i = 0; i < dataList.length; i++) {
-      final obj = dataList[i];
+    for (final obj in (data['data'] as List?) ?? const []) {
       final attributes = obj["attributes"];
-      final included = includedList[i]["attributes"];
-      final id = int.parse(obj["id"]);
+      final media = _includedMedia(data, obj, type);
+      // Its media was not sent: nothing to show or link to.
+      if (media == null) continue;
+      final included = media["attributes"];
+      final mediaId = int.parse(media["id"].toString());
       result.add(
         TrackSearch(
-          libraryId: id,
-          mediaId: id,
+          libraryId: int.parse(obj["id"].toString()),
+          mediaId: mediaId,
           syncId: syncId,
-          trackingUrl: _mediaUrl(type, id),
+          trackingUrl: _mediaUrl(type, mediaId),
           summary: included['synopsis'] ?? "",
           totalChapter: included[totalChapter] ?? 0,
           coverUrl: included['posterImage']?['original'] ?? "",
@@ -316,10 +340,17 @@ class Kitsu extends _$Kitsu implements BaseTracker {
     );
   }
 
+  /// The user's entry by its own id, for a track whose media id no longer
+  /// finds it: one linked before the media id was read from the entry's
+  /// media rather than the entry, which this heals.
   Future<Track?> getItem(Track track, String type) async {
+    // Filtering by the media id here matched whichever entry, of any user,
+    // happened to have that number as its id.
+    final libraryId = track.libraryId;
+    if (libraryId == null) return null;
     final accessToken = _getAccessToken();
     final url = Uri.parse(
-      '${_baseUrl}library-entries?filter[id]=${track.mediaId}&include=$type',
+      '${_baseUrl}library-entries?filter[id]=$libraryId&filter[user_id]=${_getUserId()}&include=$type',
     );
     Response response = await _makeGetRequest(url, accessToken);
     if (response.statusCode == 200) {
@@ -329,7 +360,8 @@ class Kitsu extends _$Kitsu implements BaseTracker {
   }
 
   Track? parseTrackResponse(Response response, Track track, String type) {
-    final jsonResponse = jsonDecode(utf8.decode(response.bodyBytes));
+    final jsonResponse =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
 
     final List<dynamic> data = jsonResponse['data'];
 
@@ -337,14 +369,22 @@ class Kitsu extends _$Kitsu implements BaseTracker {
 
     final obj = data[0];
     final attributes = obj["attributes"];
-    final included = jsonResponse['included'][0]["attributes"];
-    final id = int.parse(obj["id"]);
+    // The entry's id is its library id; the media is the included resource.
+    final media =
+        _includedMedia(jsonResponse, obj, type) ??
+        ((jsonResponse['included'] as List?) ?? const []).firstWhere(
+          (resource) => resource['type'] == type,
+          orElse: () => null,
+        );
+    if (media == null) return null;
+    final included = media["attributes"];
+    final mediaId = int.parse(media["id"].toString());
     final totalChapter = type == 'manga' ? "chapterCount" : "episodeCount";
     return track
-      ..mediaId = id
-      ..libraryId = id
+      ..mediaId = mediaId
+      ..libraryId = int.parse(obj["id"].toString())
       ..syncId = syncId
-      ..trackingUrl = _mediaUrl(type, id)
+      ..trackingUrl = _mediaUrl(type, mediaId)
       ..totalChapter = included[totalChapter] ?? 0
       ..status = getKitsuTrackStatus(attributes["status"], type)
       ..score = ((attributes["ratingTwenty"] ?? 0) / 2).toInt()
@@ -352,6 +392,26 @@ class Kitsu extends _$Kitsu implements BaseTracker {
       ..lastChapterRead = attributes["progress"]
       ..startedReadingDate = _parseDate(attributes["startedAt"])
       ..finishedReadingDate = _parseDate(attributes["finishedAt"]);
+  }
+
+  /// The media resource [entry] points at, from [document]'s `included`.
+  ///
+  /// Found through the entry's relationship: JSON:API does not promise that
+  /// `included` follows the order of `data`, and leaves it out altogether
+  /// when there is nothing to include.
+  static Map<String, dynamic>? _includedMedia(
+    Map<String, dynamic> document,
+    Map<String, dynamic> entry,
+    String type,
+  ) {
+    final id = entry['relationships']?[type]?['data']?['id'];
+    if (id == null) return null;
+    for (final resource in (document['included'] as List?) ?? const []) {
+      if (resource['type'] == type && '${resource['id']}' == '$id') {
+        return resource as Map<String, dynamic>;
+      }
+    }
+    return null;
   }
 
   /// The account, and the rating system stored alongside it.

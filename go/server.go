@@ -30,6 +30,10 @@ var (
 	torrentCache = sync.Map{}
 	// Worker pool for I/O operations
 	workerPool *WorkerPool
+	// startMu serialises Start; serverPort is the port of the HTTP server
+	// that is serving now, 0 while none is.
+	startMu    sync.Mutex
+	serverPort int
 )
 
 const (
@@ -141,46 +145,24 @@ func Start(config *Config) (int, error) {
 		return 0, err
 	}
 
-	// Initialize worker pool
-	workerPool = NewWorkerPool(runtime.NumCPU() * 2)
+	startMu.Lock()
+	defer startMu.Unlock()
 
-	torrentcliCfg = torrent.NewDefaultClientConfig()
-	torrentcliCfg.DataDir = sanitizedConfig.Path
-	torrentHTTPTransport := newTorrentHTTPTransport()
-	torrentcliCfg.WebTransport = torrentHTTPTransport
-	torrentcliCfg.MetainfoSourcesClient = &http.Client{
-		Transport: torrentHTTPTransport,
-		Timeout:   httpClientTimeout,
+	// The Dart side calls Start whenever its health check fails, and that
+	// check can time out while this server is still serving. Hand back the
+	// live port instead of building a second client over the first one,
+	// which the handlers are still using.
+	if serverPort != 0 {
+		return serverPort, nil
 	}
 
-	// Performance optimizations
-	torrentcliCfg.DisableUTP = false
-	torrentcliCfg.NoDHT = false
-	torrentcliCfg.NoDefaultPortForwarding = false
-	torrentcliCfg.DisablePEX = false
-	torrentcliCfg.AcceptPeerConnections = true
-	torrentcliCfg.DropDuplicatePeerIds = true
-	torrentcliCfg.EstablishedConnsPerTorrent = 80
-	torrentcliCfg.HalfOpenConnsPerTorrent = 25
-	torrentcliCfg.TorrentPeersHighWater = 200
-	torrentcliCfg.TorrentPeersLowWater = 50
-	torrentcliCfg.HandshakesTimeout = 8 * time.Second
-	torrentcliCfg.PieceHashersPerTorrent = pieceHashersPerTorrent()
-	torrentcliCfg.Seed = false
-
-	log.Printf("[INFO] Download directory: %s", torrentcliCfg.DataDir)
-	log.Printf("[INFO] Worker pool size: %d", workerPool.workers)
-
-	torrentCli, err = torrent.NewClient(torrentcliCfg)
-	if err != nil {
-		if workerPool != nil {
-			workerPool.Stop()
+	// The client outlives a failed or stopped HTTP server: it is created
+	// once and reused, so its torrents and their data are kept.
+	if torrentCli == nil {
+		if err := startTorrentClient(sanitizedConfig.Path); err != nil {
+			return 0, err
 		}
-		return 0, err
 	}
-
-	// Optimized DNS configuration
-	configureDNS()
 
 	// HTTP server configuration with optimized timeouts
 	mux := setupRoutes()
@@ -188,17 +170,13 @@ func Start(config *Config) (int, error) {
 
 	listener, err := net.Listen("tcp", sanitizedConfig.Address)
 	if err != nil {
-		cleanupTorrents()
-		if workerPool != nil {
-			workerPool.Stop()
-		}
 		return 0, err
 	}
 	addr := listener.Addr().(*net.TCPAddr)
 
 	// Optimized HTTP server
 	server := &http.Server{
-		Handler:           c.Handler(mux),
+		Handler:           loopbackHostOnly(c.Handler(mux)),
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      0,
 		IdleTimeout:       120 * time.Second,
@@ -211,13 +189,104 @@ func Start(config *Config) (int, error) {
 
 	log.Printf("[INFO] Server listening on %s", addr.AddrPort())
 
-	go func() {
+	serverPort = addr.Port
+	go func(port int) {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
 			log.Printf("[ERROR] Server error: %s", err)
 		}
-	}()
+		// Let the next Start serve again instead of returning a dead port.
+		startMu.Lock()
+		if serverPort == port {
+			serverPort = 0
+		}
+		startMu.Unlock()
+	}(addr.Port)
 
 	return addr.Port, nil
+}
+
+// startTorrentClient builds the torrent client and its worker pool, and only
+// publishes them to the globals once both exist, so a failure never leaves
+// the handlers with a nil client.
+func startTorrentClient(dataDir string) error {
+	pool := NewWorkerPool(runtime.NumCPU() * 2)
+
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = dataDir
+	torrentHTTPTransport := newTorrentHTTPTransport()
+	cfg.WebTransport = torrentHTTPTransport
+	cfg.MetainfoSourcesClient = &http.Client{
+		Transport: torrentHTTPTransport,
+		Timeout:   httpClientTimeout,
+	}
+
+	// The library's default peer port (42069) is fixed, so the client could
+	// not start while another app (a second build, another anacrolix
+	// client) holds it. Let the OS pick a free one.
+	cfg.ListenPort = 0
+
+	// Performance optimizations
+	cfg.DisableUTP = false
+	cfg.NoDHT = false
+	cfg.NoDefaultPortForwarding = false
+	cfg.DisablePEX = false
+	cfg.AcceptPeerConnections = true
+	cfg.DropDuplicatePeerIds = true
+	cfg.EstablishedConnsPerTorrent = 80
+	cfg.HalfOpenConnsPerTorrent = 25
+	cfg.TorrentPeersHighWater = 200
+	cfg.TorrentPeersLowWater = 50
+	cfg.HandshakesTimeout = 8 * time.Second
+	cfg.PieceHashersPerTorrent = pieceHashersPerTorrent()
+	cfg.Seed = false
+
+	log.Printf("[INFO] Download directory: %s", cfg.DataDir)
+	log.Printf("[INFO] Worker pool size: %d", pool.workers)
+
+	cli, err := torrent.NewClient(cfg)
+	if err != nil {
+		pool.Stop()
+		return err
+	}
+
+	workerPool = pool
+	torrentcliCfg = cfg
+	torrentCli = cli
+
+	// Optimized DNS configuration
+	configureDNS()
+	return nil
+}
+
+// loopbackHostOnly rejects requests whose Host names anything but localhost
+// or an IP literal. The server only listens on loopback, so such a request
+// comes from a DNS-rebinding page (its own domain resolved to 127.0.0.1),
+// which would otherwise read the API as same-origin. Rebinding needs a
+// domain name, so IP literals are kept whatever btServerAddress holds.
+func loopbackHostOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedHost(r.Host) {
+			httpJSONError(w, "Host not allowed", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAllowedHost(host string) bool {
+	// HTTP/1.0 clients may send no Host; browsers always do.
+	if host == "" {
+		return true
+	}
+	hostname := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostname = h
+	}
+	hostname = strings.TrimSuffix(strings.TrimPrefix(hostname, "["), "]")
+	if strings.EqualFold(hostname, "localhost") {
+		return true
+	}
+	return net.ParseIP(hostname) != nil
 }
 
 func setupRoutes() *http.ServeMux {
@@ -376,7 +445,10 @@ func normalizeListenAddress(address string) (string, error) {
 }
 
 func isAllowedOrigin(origin string) bool {
-	if origin == "" || origin == "null" {
+	// No Origin is the app's own clients (Dart http, the player). "null" is
+	// not accepted: any page can get it from a sandboxed iframe or a data:
+	// URL, and would then read the API.
+	if origin == "" {
 		return true
 	}
 
@@ -485,29 +557,43 @@ func getTorrentFile(files []*torrent.File, filename string, exactName bool) *tor
 
 // configureDNS optimizes DNS resolution
 func configureDNS() {
+	net.DefaultResolver = pickResolver(net.DefaultResolver, cloudflareResolver())
+}
+
+func cloudflareResolver() *net.Resolver {
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 5 * time.Second}
+			return d.DialContext(ctx, "udp", "1.1.1.1:53")
+		},
+	}
+}
+
+// pickResolver keeps the system resolver unless it fails and the fallback
+// works. The choice becomes the process-wide resolver for the whole session,
+// so a start while offline or behind a captive portal (both fail) must not
+// pin every later lookup to 1.1.1.1, which some networks block.
+func pickResolver(system, fallback *net.Resolver) *net.Resolver {
+	addrs, err := lookupDNSCheck(system)
+	if len(addrs) > 0 && err == nil {
+		log.Printf("[INFO] DNS check OK: %d addresses", len(addrs))
+		return system
+	}
+	log.Printf("[WARN] DNS check failed, trying Cloudflare DNS: %v", err)
+
+	addrs, err = lookupDNSCheck(fallback)
+	log.Printf("[INFO] Cloudflare DNS test: %v, error: %v", len(addrs) > 0, err)
+	if len(addrs) > 0 && err == nil {
+		return fallback
+	}
+	return system
+}
+
+func lookupDNSCheck(resolver *net.Resolver) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	addrs, err := net.DefaultResolver.LookupHost(ctx, "www.google.com")
-	if len(addrs) == 0 || err != nil {
-		log.Printf("[WARN] DNS check failed, using Cloudflare DNS: %v", err)
-
-		net.DefaultResolver = &net.Resolver{
-			PreferGo: true,
-			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-				d := net.Dialer{Timeout: 5 * time.Second}
-				return d.DialContext(ctx, "udp", "1.1.1.1:53")
-			},
-		}
-
-		// Test with Cloudflare DNS
-		ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel2()
-		addrs, err = net.DefaultResolver.LookupHost(ctx2, "www.google.com")
-		log.Printf("[INFO] Cloudflare DNS test: %v, error: %v", len(addrs) > 0, err)
-	} else {
-		log.Printf("[INFO] DNS check OK: %d addresses", len(addrs))
-	}
+	return resolver.LookupHost(ctx, "www.google.com")
 }
 
 // getCachedTorrentMetadata retrieves metadata from cache
@@ -1145,6 +1231,14 @@ func getContentType(filename string) string {
 }
 
 func removeTorrent(w http.ResponseWriter, r *http.Request) {
+	// DELETE only (the app sends it): a GET could be fired by any page with
+	// an <img>, and a cross-origin DELETE needs a preflight CORS refuses.
+	if r.Method != http.MethodDelete {
+		w.Header().Set("Allow", http.MethodDelete)
+		httpJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	query := r.URL.Query()
 	infoHashParams, ihOk := query["infohash"]
 

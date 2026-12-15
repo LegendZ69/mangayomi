@@ -230,14 +230,15 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     linker.func_wrap(
         "js",
         "webview_load",
-        |caller: Caller<'_, HostState>, desc: i32, url_ptr: i32, url_len: i32| -> i32 {
-            let mem = match caller.data().memory {
-                Some(m) => m,
-                None => return -3,
+        // aidoku-rs passes the `net` request to load, not a URL; a source
+        // importing any other signature cannot be instantiated.
+        |caller: Caller<'_, HostState>, desc: i32, request: i32| -> i32 {
+            let url = match caller.data().store.get(request) {
+                Some(StoredValue::NetRequest(req)) => req.url.clone(),
+                _ => None,
             };
-            let url = match memory::read_string(mem, &caller, url_ptr, url_len) {
-                Ok(s) => s,
-                Err(_) => return -3,
+            let Some(url) = url else {
+                return -1;
             };
             if let Some(js_h) = caller.data().js_handler.clone() {
                 let tokio_handle = caller.data().tokio_handle.clone();
@@ -398,7 +399,8 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
          desc: i32,
          script_ptr: i32,
          script_len: i32,
-         time: i32|
+         at_document_end: i32,
+         _for_main_frame_only: i32|
          -> i32 {
             let mem = match caller.data().memory {
                 Some(m) => m,
@@ -414,7 +416,7 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                     context_id: desc,
                     action: AidokuJsAction::WebviewAddUserScript,
                     script,
-                    extra: Some(time.to_string()),
+                    extra: Some(at_document_end.to_string()),
                 });
                 let _ = tokio_handle.block_on(fut);
             }
@@ -440,16 +442,14 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                         return caller
                             .data_mut()
                             .store
-                            .store(StoredValue::Bytes(cookie_str.into_bytes()));
+                            .store(StoredValue::Bytes(cookies_to_postcard(&cookie_str)));
                     }
                 }
             }
-            let mut w = super::postcard::PostcardWriter::new();
-            w.write_u64(0);
             caller
                 .data_mut()
                 .store
-                .store(StoredValue::Bytes(w.into_bytes()))
+                .store(StoredValue::Bytes(cookies_to_postcard("")))
         },
     )?;
 
@@ -460,8 +460,10 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
          desc: i32,
          name_ptr: i32,
          name_len: i32,
-         url_ptr: i32,
-         url_len: i32|
+         _value_ptr: i32,
+         _value_len: i32,
+         domain_ptr: i32,
+         domain_len: i32|
          -> i32 {
             let mem = match caller.data().memory {
                 Some(m) => m,
@@ -471,7 +473,7 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                 Ok(s) => s,
                 Err(_) => return -3,
             };
-            let url = match memory::read_string(mem, &caller, url_ptr, url_len) {
+            let domain = match memory::read_string(mem, &caller, domain_ptr, domain_len) {
                 Ok(s) => s,
                 Err(_) => return -3,
             };
@@ -481,7 +483,7 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                     context_id: desc,
                     action: AidokuJsAction::WebviewDeleteCookie,
                     script: name,
-                    extra: Some(url),
+                    extra: Some(domain),
                 });
                 let _ = tokio_handle.block_on(fut);
             }
@@ -490,4 +492,44 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
     )?;
 
     Ok(())
+}
+
+/// The source reads the cookies as a postcard name-to-value map, while Dart
+/// hands them over as a `Cookie` header (`a=1; b=2`).
+fn cookies_to_postcard(header: &str) -> Vec<u8> {
+    let pairs: Vec<(String, String)> = header
+        .split(';')
+        .filter_map(|c| {
+            let (name, value) = c.split_once('=')?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| (name.to_string(), value.trim().to_string()))
+        })
+        .collect();
+    let mut w = super::postcard::PostcardWriter::new();
+    w.write_map(&pairs, |w, k| w.write_string(k), |w, v| w.write_string(v));
+    w.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::postcard::PostcardReader;
+    use super::*;
+
+    fn decode(bytes: &[u8]) -> Vec<(String, String)> {
+        PostcardReader::new(bytes)
+            .read_map(|r| r.read_string(), |r| r.read_string())
+            .unwrap()
+    }
+
+    #[test]
+    fn webview_cookies_reach_the_source_as_a_map() {
+        assert_eq!(
+            decode(&cookies_to_postcard("a=1; cf_clearance=x=y")),
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("cf_clearance".to_string(), "x=y".to_string()),
+            ]
+        );
+        assert!(decode(&cookies_to_postcard("")).is_empty());
+    }
 }

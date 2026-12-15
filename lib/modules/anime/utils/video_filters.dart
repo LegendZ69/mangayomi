@@ -33,6 +33,19 @@ Map<String, String> videoFilterOptions(Map<VideoFilter, int> filters) => {
     if (value != 0) filter.mpvProperty: '$value',
 };
 
+/// The decoder settings that are mpv video filters, as the one "vf" chain mpv
+/// takes: given as two entries under the same key, only the last was kept.
+Map<String, String> decoderVideoFilterOptions({
+  required bool cpuDebanding,
+  required bool yuv420p,
+}) {
+  final chain = [
+    if (cpuDebanding) 'gradfun=radius=12',
+    if (yuv420p) 'format=yuv420p',
+  ];
+  return {if (chain.isNotEmpty) 'vf': chain.join(',')};
+}
+
 /// Whether the video reaches the screen through mpv's software renderer,
 /// which leaves out every one of the mpv properties above.
 bool isSoftwareVideoOutput({

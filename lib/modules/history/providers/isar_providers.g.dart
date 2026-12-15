@@ -212,7 +212,7 @@ final class GetAllUpdateStreamProvider
 }
 
 String _$getAllUpdateStreamHash() =>
-    r'd1a3e3b9ce4b77f3c1c1f3d8ac880520fcc19e94';
+    r'b75171312f35bf45fd55661241db32ad18425a22';
 
 final class GetAllUpdateStreamFamily extends $Family
     with

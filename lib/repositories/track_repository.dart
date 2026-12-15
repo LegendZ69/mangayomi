@@ -30,12 +30,13 @@ class TrackRepository {
       .syncIdIsNotNull()
       .watch(fireImmediately: true);
 
-  Stream<List<Track>> watchByItemTypeWithMangaId(ItemType itemType) => isar
-      .tracks
-      .filter()
-      .itemTypeEqualTo(itemType)
-      .mangaIdIsNotNull()
-      .watch(fireImmediately: true);
+  /// The library's tracks of any of [itemTypes].
+  Stream<List<Track>> watchByItemTypesWithMangaId(List<ItemType> itemTypes) =>
+      isar.tracks
+          .filter()
+          .anyOf(itemTypes, (q, e) => q.itemTypeEqualTo(e))
+          .mangaIdIsNotNull()
+          .watch(fireImmediately: true);
 
   Stream<List<Track>> watchByItemTypeAndSyncId(ItemType itemType, int syncId) =>
       isar.tracks
@@ -78,14 +79,28 @@ class TrackRepository {
   Future<TrackPreference?> findPreferenceBySyncIdAsync(int? syncId) =>
       isar.trackPreferences.filter().syncIdEqualTo(syncId).findFirst();
 
-  Stream<List<Track>> watchByEitherMediaId(int? mediaId, int? altMediaId) =>
-      isar.tracks
-          .filter()
-          .idIsNotNull()
-          .mediaIdEqualTo(mediaId)
-          .or()
-          .mediaIdEqualTo(altMediaId)
-          .watch(fireImmediately: true);
+  /// The anime tracked on MyAnimeList as [mediaId] or on AniList as
+  /// [altMediaId].
+  ///
+  /// A media id only means something on its own tracker: the local tracker
+  /// stores the series' database id, Kitsu and Simkl their own numbers. And a
+  /// missing id must match nothing, not every track whose mediaId is null.
+  Stream<List<Track>> watchByEitherMediaId(int? mediaId, int? altMediaId) {
+    final pairs = [
+      if (mediaId != null) (TrackerProviders.myAnimeList.syncId, mediaId),
+      if (altMediaId != null) (TrackerProviders.anilist.syncId, altMediaId),
+    ];
+    if (pairs.isEmpty) return Stream.value(const <Track>[]);
+    return isar.tracks
+        .filter()
+        .itemTypeEqualTo(ItemType.anime)
+        .anyOf(
+          pairs,
+          (q, pair) =>
+              q.group((q) => q.syncIdEqualTo(pair.$1).mediaIdEqualTo(pair.$2)),
+        )
+        .watch(fireImmediately: true);
+  }
 
   TrackPreference? findPreferenceBySyncId(int? syncId) => isar.trackPreferences
       .filter()
@@ -122,12 +137,10 @@ class TrackRepository {
       .updatedAtGreaterThan(since, include: true)
       .findAllSync();
 
-  Track? getByClientId(int clientId) => isar.tracks
-      .filter()
-      .clientIdEqualTo(clientId)
-      .or()
-      .idEqualTo(clientId)
-      .findFirstSync();
+  // Indexed, as in ChapterRepository.getByClientId.
+  Track? getByClientId(int clientId) =>
+      isar.tracks.where().clientIdEqualTo(clientId).findFirstSync() ??
+      isar.tracks.getSync(clientId);
 
   Track? findBySyncIdAndMangaId(int? syncId, int? mangaId) => isar.tracks
       .filter()

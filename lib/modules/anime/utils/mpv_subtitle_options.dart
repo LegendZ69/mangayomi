@@ -65,3 +65,9 @@ Map<String, String> mpvInitialSubtitleOptions(
   "sub-pos": "100",
   "sub-scale": "1.0",
 };
+
+/// The subtitle speed typed in the player's field, or null when it is no
+/// number. A decimal comma counts as a point: the decimal keypad offers the
+/// region's separator, a comma in much of Europe, and "1,05" was ignored.
+double? parseSubtitleSpeed(String text) =>
+    double.tryParse(text.trim().replaceAll(',', '.'));

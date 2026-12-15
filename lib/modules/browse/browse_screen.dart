@@ -10,14 +10,13 @@ import 'package:mangayomi/repositories/source_repository.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
-import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/modules/browse/extension/extension_screen.dart';
 import 'package:mangayomi/modules/browse/sources/sources_screen.dart';
 import 'package:mangayomi/modules/widgets/entry_badge_chip.dart';
 import 'package:mangayomi/modules/widgets/tv_row_button.dart';
+import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
 import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:mangayomi/modules/library/widgets/search_text_form_field.dart';
-import 'package:mangayomi/services/fetch_sources_list.dart';
 import 'package:mangayomi/utils/item_type_localization.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/modules/browse/providers/browse_initial_tab_provider.dart';
@@ -149,15 +148,13 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
       final kind = _tabList[_tabBarController.index].kind.index;
       if (_kindController.index != kind) _kindController.index = kind;
     }
-    _chekPermission();
+    // No storage permission is asked here: browsing needs none, and on
+    // Android 11+ asking opens the system's all-files screen on every tab
+    // change. Downloads ask for it where they write (#740).
     setState(() {
       _textEditingController.clear();
       _isSearch = false;
     });
-  }
-
-  Future<void> _chekPermission() async {
-    await StorageProvider().requestPermission();
   }
 
   @override
@@ -256,6 +253,34 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
         ),
       ),
     ];
+  }
+
+  /// The desktop keys, while Browse is on show. Find does what the bar's
+  /// search button does on the tab in view: the extensions' own search, or
+  /// the global search from the sources.
+  void _onAppShortcut(AppShortcut shortcut) {
+    if (_tabList.isEmpty) return;
+    final tab = _tabList[_tabBarController.index];
+    switch (shortcut) {
+      case AppShortcut.find:
+        if (tab.kind == BrowseTabKind.sources) {
+          context.push('/globalSearch', extra: (null, tab.type));
+        } else if (!_isSearch) {
+          setState(() => _isSearch = true);
+        }
+      case AppShortcut.escape:
+        // As the search field's own back arrow.
+        if (_isSearch) {
+          setState(() => _isSearch = false);
+          _textEditingController.clear();
+        }
+      case AppShortcut.back ||
+          AppShortcut.refresh ||
+          AppShortcut.selectAll ||
+          AppShortcut.settings ||
+          AppShortcut.showShortcuts:
+        break;
+    }
   }
 
   /// Whether the list has scrolled the media switch out of sight, in which
@@ -427,16 +452,18 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
         if (_kindController.index != active.kind.index) {
           _kindController.index = active.kind.index;
         }
-        final pages = _pageControllers[active.type];
-        if (pages != null &&
-            pages.hasClients &&
-            pages.page?.round() != active.kind.index) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && pages.hasClients) {
-              pages.jumpToPage(active.kind.index);
-            }
-          });
-        }
+        // Checked after this frame, not now: a media whose place in the
+        // list moved gets a new PageView, which starts on the controller's
+        // first page whatever the old one showed.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final pages = _pageControllers[active.type];
+          if (mounted &&
+              pages != null &&
+              pages.hasClients &&
+              pages.page?.round() != active.kind.index) {
+            pages.jumpToPage(active.kind.index);
+          }
+        });
       }
     }
     if (_tabList.isEmpty) {
@@ -456,6 +483,7 @@ class _BrowseScreenState extends ConsumerState<BrowseScreen>
       });
       setState(() {});
     });
+    listenAppShortcuts(context, ref, _onAppShortcut, shellRoute: '/browse');
     final l10n = l10nLocalizations(context)!;
     if (isTv) {
       return _buildTvLayout(context, currentTab, isExtensionTab, l10n);
@@ -606,19 +634,22 @@ final extensionUpdateCountProvider = StreamProvider.family<int, ItemType>((
   ref,
   itemType,
 ) {
+  // Counted by the Extensions page's own rules, so the badge never counts an
+  // update the page hides (NSFW, or a hidden repository) and cannot clear.
+  final showNSFW = ref.watch(showNSFWStateProvider);
+  final repositories = ref.watch(extensionsRepoStateProvider(itemType));
   return sourceRepository
-      .watchActiveByItemType(itemType)
+      .watchActiveVisibleByItemType(itemType)
       .map(
         (list) => list
             .where(
               (element) =>
-                  (element.isAdded ?? false) &&
-                  !(element.isObsolete ?? false) &&
-                  compareVersions(
-                        element.version ?? '',
-                        element.versionLast ?? '',
-                      ) <
-                      0,
+                  isExtensionListed(
+                    element,
+                    showNSFW: showNSFW,
+                    repositories: repositories,
+                  ) &&
+                  hasPendingUpdate(element),
             )
             .length,
       );

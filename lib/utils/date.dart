@@ -14,6 +14,14 @@ DateFormat _cachedFormatter(String pattern, String localeTag) =>
       () => DateFormat(pattern, localeTag),
     );
 
+// Chapter dates are whatever string an extension returned ("NaN", a
+// formatted date, an out of range number), so they are parsed, not assumed.
+DateTime? _fromEpoch(String? timestamp) {
+  final ms = int.tryParse(timestamp ?? '');
+  if (ms == null || ms.abs() > 8640000000000000) return null;
+  return DateTime.fromMillisecondsSinceEpoch(ms);
+}
+
 String dateFormat(
   String? timestamp, {
   required WidgetRef ref,
@@ -24,26 +32,23 @@ String dateFormat(
   String dateFormat = "",
   bool showHOURorMINUTE = false,
   bool showInDaysFuture = false,
+  // The moment relative labels count from; tests pin it.
+  DateTime? now,
 }) {
+  final dateTime = stringDate != null
+      ? DateTime.tryParse(stringDate)
+      : _fromEpoch(timestamp);
+  if (dateTime == null) return '';
   final l10n = l10nLocalizations(context)!;
   final locale = currentLocale(context);
   final relativeTimestamps = ref.read(relativeTimesTampsStateProvider);
   final dateFrmt = ref.read(dateFormatStateProvider);
-  final dateTime = stringDate != null
-      ? DateTime.parse(stringDate)
-      : DateTime.fromMillisecondsSinceEpoch(int.parse(timestamp!));
   stringDate = null;
   final date = DateTime(dateTime.year, dateTime.month, dateTime.day);
   if (stringDate == null) {
-    final now = DateTime.now();
+    now ??= DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final yesterday = DateTime(now.year, now.month, now.day - 1);
-    final twoDaysAgo = DateTime(now.year, now.month, now.day - 2);
-    final threeDaysAgo = DateTime(now.year, now.month, now.day - 3);
-    final fourDaysAgo = DateTime(now.year, now.month, now.day - 4);
-    final fiveDaysAgo = DateTime(now.year, now.month, now.day - 5);
-    final sixDaysAgo = DateTime(now.year, now.month, now.day - 6);
-    final aWeekAgo = DateTime(now.year, now.month, now.day - 7);
 
     if (date == today && useRelativeTimesTamps && relativeTimestamps != 0) {
       if (showHOURorMINUTE) {
@@ -68,24 +73,24 @@ String dateFormat(
         relativeTimestamps != 0) {
       return l10n.yesterday;
     } else if (useRelativeTimesTamps && relativeTimestamps == 2) {
-      if (date.isAfter(twoDaysAgo) ||
-          date.isAfter(twoDaysAgo) ||
-          date.isAfter(threeDaysAgo) ||
-          date.isAfter(fourDaysAgo) ||
-          date.isAfter(fiveDaysAgo) ||
-          date.isAfter(sixDaysAgo) ||
-          date.isAfter(aWeekAgo)) {
-        final difference = today.difference(date).inDays.abs();
-        return switch (difference) {
-          1 =>
-            showInDaysFuture
-                ? l10n.in_n_day(difference)
-                : l10n.n_day_ago(difference),
-          != 7 =>
-            showInDaysFuture
-                ? l10n.in_n_days(difference)
-                : l10n.n_days_ago(difference),
-          _ => showInDaysFuture ? l10n.next_week : l10n.a_week_ago,
+      // Signed calendar days, counted on UTC dates: local midnights are 71
+      // hours apart across a DST change, which inDays truncates to 2. A future
+      // date is only "in N days" where the caller asked for that, never
+      // "N days ago".
+      final days = DateTime.utc(
+        now.year,
+        now.month,
+        now.day,
+      ).difference(DateTime.utc(date.year, date.month, date.day)).inDays;
+      if (days >= 2 && days <= 7) {
+        return days == 7 ? l10n.a_week_ago : l10n.n_days_ago(days);
+      }
+      // Unbounded, as before: the calendar says "in 30 days", not a date.
+      if (showInDaysFuture && days < 0) {
+        return switch (-days) {
+          1 => l10n.in_n_day(1),
+          7 => l10n.next_week,
+          final n => l10n.in_n_days(n),
         };
       }
     }
@@ -100,8 +105,9 @@ String dateFormat(
 }
 
 String dateFormatHour(String timestamp, BuildContext context) {
+  final dateTime = _fromEpoch(timestamp);
+  if (dateTime == null) return '';
   final locale = currentLocale(context);
-  final dateTime = DateTime.fromMillisecondsSinceEpoch(int.parse(timestamp));
   final localeTag = locale.toLanguageTag();
 
   return _dateFormatCache

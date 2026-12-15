@@ -79,7 +79,13 @@ class _SideSwipeDetectorState extends State<SideSwipeDetector> {
     } else if (notification is ScrollEndNotification) {
       final pulled = _overscroll;
       _overscroll = 0;
-      if (pulled.abs() >= _swipeDistance) _maybeSwipe(pulled, 0);
+      // The pull is in scroll space, and [_maybeSwipe] wants it on screen.
+      // Pages laid out right to left scroll the other way, and without this
+      // their pull would be flipped for the reading direction twice.
+      final reversed = notification.metrics.axisDirection == AxisDirection.left;
+      if (pulled.abs() >= _swipeDistance) {
+        _maybeSwipe(reversed ? -pulled : pulled, 0);
+      }
     }
     return false;
   }

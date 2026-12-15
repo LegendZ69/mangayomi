@@ -57,7 +57,7 @@ final class TracksProvider extends $NotifierProvider<Tracks, TrackPreference?> {
   }
 }
 
-String _$tracksHash() => r'080c25bc8bf9ed89be9030753416a669e6547dbd';
+String _$tracksHash() => r'97d445b46ab167aca3f29b9e73d826a230cba76a';
 
 final class TracksFamily extends $Family
     with

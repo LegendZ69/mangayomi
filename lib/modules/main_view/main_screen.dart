@@ -24,6 +24,11 @@ import 'package:mangayomi/router/router.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 
+/// Whether the router shows one of the [visible] destinations with nothing
+/// pushed over it.
+bool isOnVisibleTab(RouteMatchList current, List<String> visible) =>
+    current.matches.length == 1 && visible.contains(current.uri.path);
+
 class MainScreen extends ConsumerStatefulWidget {
   const MainScreen({super.key, required this.child});
 
@@ -68,7 +73,13 @@ class _MainScreenState extends ConsumerState<MainScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        context.go(_defaultLocation);
+        // A tab the user can see is left alone: the first run sends a user
+        // who just added a repository to Browse before this screen exists, and
+        // going home here would land them on an empty library instead.
+        final current = GoRouter.of(context)
+            .routerDelegate
+            .currentConfiguration;
+        if (!isOnVisibleTab(current, visible)) context.go(_defaultLocation);
         initLifecycleServices();
       }
     });

@@ -9,9 +9,16 @@ sealed class HttpResponse {
   final int statusCode;
   final List<(String, String)> headers;
 
-  Map<String, String> get headerMap => {
-    for (final entry in headers) entry.$1: entry.$2,
-  };
+  /// Repeated headers joined with commas, as package:http's BaseResponse
+  /// documents and IOClient does: a plain map kept only the last one, so all
+  /// but the last Set-Cookie of a response were lost.
+  Map<String, String> get headerMap {
+    final map = <String, String>{};
+    for (final (name, value) in headers) {
+      map.update(name, (joined) => '$joined,$value', ifAbsent: () => value);
+    }
+    return map;
+  }
 
   const HttpResponse({
     required this.request,

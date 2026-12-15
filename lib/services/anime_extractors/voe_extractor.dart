@@ -18,7 +18,8 @@ class VoeExtractor {
     r'(http|https)://([\w_-]+(?:\.[\w_-]+)+)([\w.,@?^=%&:/~+#-]*[\w@?^=%&/~+#-])',
   );
 
-  final base64Regex = RegExp(r"'.*'");
+  // Captures the quoted literal only: the quotes are not base64.
+  final base64Regex = RegExp(r"'([A-Za-z0-9+/]+={0,2})'");
   final RegExp scriptBase64Regex = RegExp(
     r"(let|var)\s+\w+\s*=\s*'(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)';",
   );
@@ -45,17 +46,19 @@ class VoeExtractor {
         document,
         Uri.parse(url),
       );
-      var alternativeScript = document
-          .select('script')
-          ?.where((script) => scriptBase64Regex.hasMatch(script.text))
-          .toList();
+      var alternativeScript =
+          document
+              .select('script')
+              ?.where((script) => scriptBase64Regex.hasMatch(script.text))
+              .toList() ??
+          const <Element>[];
 
       Element? script = document.selectFirst(
         "script:contains(const sources), script:contains(var sources), script:contains(wc0)",
       );
       if (currentPlaylistUrl == null && script == null) {
-        if (alternativeScript?.isNotEmpty ?? false) {
-          script = alternativeScript!.first;
+        if (alternativeScript.isNotEmpty) {
+          script = alternativeScript.first;
         } else {
           return [];
         }
@@ -73,13 +76,16 @@ class VoeExtractor {
         playlistUrl = linkRegex.hasMatch(link)
             ? link
             : utf8.decode(base64.decode(link));
-      } else if (scriptContent.contains('wc0') || alternativeScript != null) {
-        final base64Match = base64Regex.firstMatch(scriptContent)!.group(0)!;
+      } else if (scriptContent.contains('wc0') ||
+          alternativeScript.isNotEmpty) {
+        final base64Match = base64Regex.firstMatch(scriptContent)!.group(1)!;
         final decoded = utf8.decode(base64.decode(base64Match));
+        // The wc0 payload is plain JSON and the bare-variable one is reversed
+        // JSON; a page can carry both shapes, so read the payload itself.
         playlistUrl = json.decode(
-          alternativeScript != null
-              ? String.fromCharCodes(decoded.runes.toList().reversed)
-              : decoded,
+          decoded.trimLeft().startsWith('{')
+              ? decoded
+              : String.fromCharCodes(decoded.runes.toList().reversed),
         )['file'];
       } else {
         return [];

@@ -175,8 +175,14 @@ impl AidokuInterpreter {
             .ok_or(SourceError::Unimplemented)?;
         let params: Vec<Val> = args.iter().map(|a| Val::I32(*a)).collect();
         let mut results = [Val::I32(0)];
-        func.call(&mut self.store, &params, &mut results)
-            .map_err(|e| SourceError::Message(e.to_string()))?;
+        let mark = self.store.data().store.next_descriptor();
+        if let Err(e) = func.call(&mut self.store, &params, &mut results) {
+            // A trap (a source's panic) skips the guest's own cleanup, which
+            // is what frees its documents, requests and images: drop what
+            // this call stored, or it stays for the life of the source.
+            self.store.data_mut().store.remove_since(mark);
+            return Err(SourceError::Message(e.to_string()));
+        }
         match results[0] {
             Val::I32(v) => Ok(v),
             _ => Err(SourceError::Deserialize),
@@ -392,5 +398,112 @@ impl AidokuInterpreter {
 
     pub fn dispose(&mut self) {
         self.store.data_mut().store.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use flutter_rust_bridge::DartFnFuture;
+
+    use super::super::host_net::{NetRequestData, NetResponseData};
+    use super::*;
+
+    /// Instantiates a source written as WAT, whose requests fail for
+    /// `http://b` and succeed otherwise.
+    fn interpreter(
+        wat: &str,
+        runtime: &tokio::runtime::Runtime,
+        calls: Arc<AtomicUsize>,
+    ) -> AidokuInterpreter {
+        let handler: RequestHandler = Arc::new(
+            move |req: NetRequestData| -> DartFnFuture<NetResponseData> {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if req.url == "http://b" {
+                        NetResponseData {
+                            error: Some("timed out".into()),
+                            ..Default::default()
+                        }
+                    } else {
+                        NetResponseData {
+                            status_code: 200,
+                            body: b"ok".to_vec(),
+                            ..Default::default()
+                        }
+                    }
+                })
+            },
+        );
+        AidokuInterpreter::create(
+            wat.as_bytes(),
+            "test".into(),
+            handler,
+            None,
+            None,
+            None,
+            runtime.handle().clone(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_trapped_call_leaves_nothing_in_the_store() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let wat = r#"(module
+            (import "net" "init" (func $init (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "get_filters") (result i32)
+                (drop (call $init (i32.const 0)))
+                unreachable))"#;
+        let mut interp = interpreter(wat, &runtime, Arc::default());
+        for _ in 0..3 {
+            assert!(interp.get_filters().is_err());
+        }
+        let store = &interp.store.data().store;
+        assert!(store.get(1).is_none());
+        assert_eq!(store.next_descriptor(), 1);
+    }
+
+    #[test]
+    fn send_all_sends_every_request_and_reports_each() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let wat = r#"(module
+            (import "net" "init" (func $init (param i32) (result i32)))
+            (import "net" "set_url" (func $set_url (param i32 i32 i32) (result i32)))
+            (import "net" "send_all" (func $send_all (param i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "http://ahttp://bhttp://c")
+            (func $request (param $slot i32) (param $url i32)
+                (local $r i32)
+                (local.set $r (call $init (i32.const 0)))
+                (i32.store (local.get $slot) (local.get $r))
+                (drop (call $set_url (local.get $r) (local.get $url) (i32.const 8))))
+            (func (export "send_three") (result i32)
+                (call $request (i32.const 100) (i32.const 0))
+                (call $request (i32.const 104) (i32.const 8))
+                (call $request (i32.const 108) (i32.const 16))
+                (call $send_all (i32.const 100) (i32.const 3))))"#;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut interp = interpreter(wat, &runtime, calls.clone());
+        assert_eq!(interp.call_raw("send_three", &[]).unwrap(), -10);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let codes: Vec<i32> = (0..3)
+            .map(|i| {
+                super::super::memory::read_i32(interp.memory, &interp.store, 100 + i * 4).unwrap()
+            })
+            .collect();
+        assert_eq!(codes, vec![0, -3, 0]);
+        match interp.store.data().store.get(3) {
+            Some(StoredValue::NetRequest(req)) => {
+                assert_eq!(
+                    req.response.as_ref().map(|r| r.body.clone()),
+                    Some(b"ok".to_vec())
+                )
+            }
+            _ => panic!("request 3 is missing"),
+        }
     }
 }

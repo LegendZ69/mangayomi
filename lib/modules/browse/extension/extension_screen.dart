@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_provider.dart';
 import 'package:mangayomi/modules/widgets/custom_sliver_grouped_list_view.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/browse/extension/providers/extensions_provider.dart';
 import 'package:mangayomi/services/fetch_item_sources.dart';
@@ -17,6 +18,26 @@ import 'package:mangayomi/utils/language.dart';
 import 'package:mangayomi/modules/browse/extension/widgets/extension_list_tile_widget.dart';
 import 'package:mangayomi/modules/browse/widgets/extension_server_warning_banner.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
+
+/// Whether [source] has a row on the Extensions page: not from a repository
+/// hidden in the settings, and not NSFW while NSFW is not shown. The update
+/// badge counts by the same rule, so it never counts a row the page hides.
+bool isExtensionListed(
+  Source source, {
+  required bool showNSFW,
+  required List<Repo> repositories,
+}) {
+  if (repositories.firstWhereOrNull((e) => e == source.repo)?.hidden ?? false) {
+    return false;
+  }
+  return showNSFW || !(source.isNsfw ?? false);
+}
+
+/// Whether [source] is installed and a newer version of it is waiting.
+bool hasPendingUpdate(Source source) =>
+    (source.isAdded ?? false) &&
+    !(source.isObsolete ?? false) &&
+    compareVersions(source.version ?? '', source.versionLast ?? '') < 0;
 
 class ExtensionScreen extends ConsumerStatefulWidget {
   final ItemType itemType;
@@ -33,7 +54,10 @@ class ExtensionScreen extends ConsumerStatefulWidget {
 
 class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
   final ScrollController controller = ScrollController();
-  bool isUpdating = false;
+  // Held here rather than in the header's own state: the header is dropped
+  // once it scrolls out of the cache while the updates run, and a setState
+  // on it then threw and left a rebuilt header busy.
+  final ValueNotifier<bool> _updating = ValueNotifier(false);
   Future<void> _refreshSources() {
     return ref.refresh(
       fetchItemSourcesListProvider(
@@ -47,26 +71,29 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
   @override
   void dispose() {
     controller.dispose();
+    _updating.dispose();
     super.dispose();
   }
 
-  Future<void> _updateSource(Source source) {
+  Future<void> _updateSource(ProviderContainer container, Source source) {
     final provider = fetchItemSourcesListProvider(
       id: source.id,
       reFresh: true,
       itemType: source.itemType,
     );
-    ref.invalidate(provider);
-    return ref.read(provider.future);
+    container.invalidate(provider);
+    return container.read(provider.future);
   }
 
   /// Updates [entries], asking first, once for all of them, about those
   /// whose update comes from another repository. One that fails doesn't stop
   /// the others, and says so.
-  Future<void> _updateAll(
-    List<Source> entries,
-    void Function(VoidCallback) setRowState,
-  ) async {
+  Future<void> _updateAll(List<Source> entries) async {
+    // The run outlasts this page when the reader moves to another tab, which
+    // disposes it: a WidgetRef throws once its element is gone, which turned
+    // every update after the first into an error. So the providers are
+    // reached through the container, taken now.
+    final container = ProviderScope.containerOf(context, listen: false);
     final foreign = entries.where(isForeignUpdate).toList();
     var toUpdate = entries;
     if (foreign.isNotEmpty) {
@@ -80,17 +107,17 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
         toUpdate = entries.where((s) => !isForeignUpdate(s)).toList();
       }
     }
-    setRowState(() => isUpdating = true);
+    _updating.value = true;
     try {
       for (final source in toUpdate) {
         try {
-          await _updateSource(source);
+          await _updateSource(container, source);
         } catch (e, stack) {
           toastError(e, stack: stack, source: 'extension update all');
         }
       }
     } finally {
-      if (mounted) setRowState(() => isUpdating = false);
+      if (mounted) _updating.value = false;
     }
   }
 
@@ -144,29 +171,19 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
             var showWarning = false;
 
             for (var element in filteredData) {
-              if (repositories
-                      .firstWhereOrNull((e) => e == element.repo)
-                      ?.hidden ??
-                  false) {
-                continue;
-              }
-              if (!showNSFW && (element.isNsfw ?? false)) {
+              if (!isExtensionListed(
+                element,
+                showNSFW: showNSFW,
+                repositories: repositories,
+              )) {
                 continue;
               }
               if (element.sourceCodeLanguage == SourceCodeLanguage.mihon) {
                 showWarning = true;
               }
               final isInstalled = element.isAdded ?? false;
-              final hasUpdate =
-                  isInstalled &&
-                  !(element.isObsolete ?? false) &&
-                  compareVersions(
-                        element.version ?? '',
-                        element.versionLast ?? '',
-                      ) <
-                      0;
 
-              if (hasUpdate) {
+              if (hasPendingUpdate(element)) {
                 updateEntries.add(element);
               } else if (isInstalled) {
                 installedEntries.add(element);
@@ -182,6 +199,10 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
               radius: const Radius.circular(ShioriShape.card),
               child: CustomScrollView(
                 controller: controller,
+                // A list shorter than the page, or empty, can still be pulled
+                // to refresh: it is the tab's only way to read the
+                // repositories again.
+                physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
                   if (showWarning)
                     const SliverToBoxAdapter(
@@ -223,8 +244,9 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
     return CustomSliverGroupedListView<Source, String>(
       elements: updateEntries,
       groupBy: (_) => "",
-      groupSeparatorBuilder: (_) => StatefulBuilder(
-        builder: (context, setState) {
+      groupSeparatorBuilder: (_) => ValueListenableBuilder<bool>(
+        valueListenable: _updating,
+        builder: (context, isUpdating, _) {
           // The group's label as the other groups', with Update all as its
           // action, as Download all heads a day of updates: a full button
           // stood taller than the label and pushed into the row above.
@@ -239,7 +261,7 @@ class _ExtensionScreenState extends ConsumerState<ExtensionScreen> {
             ),
             actionLabel: l10n.update_all,
             actionBusy: isUpdating,
-            onAction: () => _updateAll(updateEntries, setState),
+            onAction: () => _updateAll(updateEntries),
           );
         },
       ),

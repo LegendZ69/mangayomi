@@ -12,6 +12,7 @@ import 'dart:io';
 import 'package:external_path/external_path.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/utils/local_directory_access.dart';
 import 'package:path/path.dart' as p;
 
 String normalizePath(String path) {
@@ -51,14 +52,38 @@ class DirectoryProbe {
   });
 }
 
+/// [openSecurityScope] stands in for the iOS one in tests.
 Future<ResolvedLocalDirectory> resolveLocalDirectoryPath(
   String dirPath, {
   required String logContext,
+  @visibleForTesting Future<void> Function(String path)? openSecurityScope,
 }) async {
   var probe = await _probeLocalDirectory(dirPath);
   _logDirectoryProbe(logContext, 'initial', probe);
   if (probe.exists) {
     return ResolvedLocalDirectory(path: dirPath, probe: probe);
+  }
+
+  // iOS: a folder picked outside the app (iCloud Drive, a USB drive) is
+  // reached through the bookmark saved when it was picked, and until a
+  // launch opens it dart:io is refused there, so it looked gone. Listing it
+  // natively resolves the bookmark and keeps the folder open.
+  final openScope =
+      openSecurityScope ?? (Platform.isIOS ? _openBookmarkedFolder : null);
+  if (openScope != null) {
+    try {
+      await openScope(dirPath);
+    } catch (e) {
+      debugPrint(
+        '[LocalLibraryScanner] $logContext security scope failed: '
+        'path=$dirPath, error=$e',
+      );
+    }
+    probe = await _probeLocalDirectory(dirPath);
+    _logDirectoryProbe(logContext, 'after-security-scope', probe);
+    if (probe.exists) {
+      return ResolvedLocalDirectory(path: dirPath, probe: probe);
+    }
   }
 
   if (Platform.isAndroid) {
@@ -102,6 +127,10 @@ Future<ResolvedLocalDirectory> resolveLocalDirectoryPath(
   }
 
   return ResolvedLocalDirectory(path: dirPath, probe: probe);
+}
+
+Future<void> _openBookmarkedFolder(String path) async {
+  await LocalDirectoryAccess.listDirectory(path);
 }
 
 Future<DirectoryProbe> _probeLocalDirectory(String dirPath) async {

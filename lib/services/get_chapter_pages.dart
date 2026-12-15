@@ -12,8 +12,12 @@ import 'package:mangayomi/services/local_folders.dart';
 import 'package:mangayomi/services/archive_reader/providers/archive_reader_providers.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/services/downloaded_chapter.dart';
+import 'package:mangayomi/services/koharu/koharu_native_reader_service.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/services/source_not_installed.dart';
 import 'package:mangayomi/utils/utils.dart';
 import 'package:mangayomi/providers/incognito_mode_state_provider.dart';
+import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'get_chapter_pages.g.dart';
 
@@ -92,7 +96,10 @@ Future<GetChapterPagesModel> getChapterPages(
           chapter.manga.value!.source!,
           chapter.manga.value!.sourceId,
           installedOnly: true,
-        )!;
+        );
+        if (source == null) {
+          throw SourceNotInstalledException(chapter.manga.value!.source!);
+        }
         pageUrls = await getIsolateService.get<List<PageUrl>>(
           url: chapter.url!,
           source: source,
@@ -116,7 +123,32 @@ Future<GetChapterPagesModel> getChapterPages(
         : downloaded?.archive?.path;
 
     if (pageUrls.isNotEmpty || archivePath != null || downloaded != null) {
-      if (archivePath != null) {
+      if (archivePath != null &&
+          (archivePath.toLowerCase().endsWith('.khr') ||
+              archivePath.toLowerCase().endsWith('.khrproj'))) {
+        final appConfig = await ref.read(koharuAppConfigProvider.future);
+        var resolvedProjectPath = archivePath;
+        if (archivePath.toLowerCase().endsWith('.khrproj') &&
+            !await Directory(archivePath).exists()) {
+          final settings = await ref.read(koharuSettingsProvider.future);
+          final stem = p.basenameWithoutExtension(archivePath);
+          final migrated = p.join(settings.resolvedProjectsDirectory, '$stem.khr');
+          if (await File(migrated).exists()) {
+            resolvedProjectPath = migrated;
+          }
+        }
+        final pagePaths = await ref
+            .read(koharuNativeReaderServiceProvider)
+            .materializeProjectPages(
+              projectPath: resolvedProjectPath,
+              fallbackFonts: appConfig.fontFamilies,
+            );
+        for (final pagePath in pagePaths) {
+          archiveImages.add(null);
+          chapterModel.localImagePaths.add(pagePath);
+          isLocaleList.add(true);
+        }
+      } else if (archivePath != null) {
         final local = await ref.read(
           getArchiveDataFromFileProvider(archivePath).future,
         );

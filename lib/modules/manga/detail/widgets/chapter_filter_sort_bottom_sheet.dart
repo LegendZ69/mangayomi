@@ -17,7 +17,6 @@ void showChapterFilterSortBottomSheet({
   required bool isLocalArchive,
   required TickerProvider vsync,
 }) {
-  final scanlators = ref.read(scanlatorsFilterStateProvider(manga));
   final l10n = l10nLocalizations(context)!;
   customDraggableTabBar(
     tabs: [
@@ -28,6 +27,9 @@ void showChapterFilterSortBottomSheet({
     children: [
       Consumer(
         builder: (context, ref, child) {
+          // Watched, not read once when the sheet opened: the groups row
+          // shows, and the picker starts from, the filter just applied.
+          final scanlators = ref.watch(scanlatorsFilterStateProvider(manga));
           return Column(
             children: [
               if (!isLocalArchive)

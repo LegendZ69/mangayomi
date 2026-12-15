@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/services/local_folders.dart';
@@ -230,7 +230,38 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
     });
   }
 
-  void splitWidePage(int index, double width, double height) {
+  /// The splits made since the pages were last built, as where each was and
+  /// how many entries it added. Until they are built again, the pages report
+  /// the indexes they had then, which a split before them has moved.
+  final List<(int, int)> _splitsSinceBuild = [];
+
+  /// Where the page built at [builtIndex] is now.
+  int _indexAfterSplits(int builtIndex) {
+    var index = builtIndex;
+    for (final (at, added) in _splitsSinceBuild) {
+      if (index > at) index += added;
+    }
+    return index;
+  }
+
+  /// Puts [parts] in place of the page at [index].
+  void _replaceSplitPage(int index, List<UChapDataPreload> parts) {
+    if (_splitsSinceBuild.isEmpty) {
+      // The next frame builds the pages again, with their new indexes.
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _splitsSinceBuild.clear(),
+      );
+    }
+    _splitsSinceBuild.add((index, parts.length - 1));
+    setState(() => preloadManager.replacePage(index, parts));
+    didSplitPage(index, parts.length - 1);
+  }
+
+  /// The page at [index] was split, and the ones after it moved by [added].
+  void didSplitPage(int index, int added) {}
+
+  void splitWidePage(int builtIndex, double width, double height) {
+    final index = _indexAfterSplits(builtIndex);
     if (index < 0 || index >= pages.length) return;
     final page = pages[index];
     if (page.srcRect != null || page.isTransitionPage) return;
@@ -284,14 +315,13 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
           ..loadedWidth = halfWidth
           ..loadedHeight = height;
 
-    setState(() {
-      preloadManager.splitPage(index, page1, page2);
-    });
+    _replaceSplitPage(index, [page1, page2]);
   }
 
   /// Replaces a very tall page, read top to bottom, with slices of it: see
   /// [tallImageSlices].
-  void splitTallPage(int index, double width, double height) {
+  void splitTallPage(int builtIndex, double width, double height) {
+    final index = _indexAfterSplits(builtIndex);
     if (index < 0 || index >= pages.length) return;
     final page = pages[index];
     if (page.srcRect != null || page.isTransitionPage) return;
@@ -315,6 +345,6 @@ mixin ReaderPrefetchMixin<T extends ConsumerStatefulWidget>
           ..loadedWidth = slice.width
           ..loadedHeight = slice.height,
     ];
-    setState(() => preloadManager.replacePage(index, parts));
+    _replaceSplitPage(index, parts);
   }
 }

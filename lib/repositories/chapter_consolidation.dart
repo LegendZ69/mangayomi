@@ -86,6 +86,8 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
   required bool Function(int) isScheduled,
   Future<List<Directory>> Function(Chapter, {Settings? settings})?
   resolveDirectories,
+  Set<String> liveUrls = const {},
+  Set<String> ambiguousLabels = const {},
 }) async {
   final byId = {for (final c in chapters) c.id!: c};
   final downloads = {
@@ -120,11 +122,15 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
           ? await resolveDirectories(first, settings: settings ?? Settings())
           : const <Directory>[];
       for (final dir in dirs) {
+        // Listed asynchronously: this runs on the UI isolate for every
+        // refreshed series, and a local folder on a share that stopped
+        // answering would otherwise freeze the app until the OS gives up.
         try {
           entries.addAll(
-            dir
-                .listSync(followLinks: false)
-                .map((e) => p.normalize(e.absolute.path)),
+            await dir
+                .list(followLinks: false)
+                .map((e) => p.normalize(e.absolute.path))
+                .toList(),
           );
         } on FileSystemException catch (error) {
           if (error.osError?.errorCode == 2 || error.osError?.errorCode == 3) {
@@ -133,21 +139,11 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
           rethrow;
         }
       }
+      final stored = storedEntriesByChapter(chapters, entries);
       for (final c in chapters) {
-        final name = c.name ?? '';
-        final (folder, archiveName, archivePath) = _storageIdentity(c);
-        final found = entries
-            .where(
-              (path) => [
-                '$name.cbz',
-                '$archiveName.cbz',
-                folder,
-                '$archiveName.mp4',
-                '$name.html',
-              ].contains(p.basename(path)),
-            )
-            .toSet();
-        if (archivePath.isNotEmpty && File(archivePath).existsSync()) {
+        final (_, _, archivePath) = _storageIdentity(c);
+        final found = stored[c.id!]!;
+        if (archivePath.isNotEmpty && await File(archivePath).exists()) {
           found.add(p.normalize(File(archivePath).absolute.path));
         }
         actualPaths[c.id!] = found;
@@ -175,17 +171,38 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
     return target;
   }
 
-  final urls = <String, int>{};
-  final labels = <String, int>{};
   final recognition = ChapterRecognition();
+  final urlKeys = <int, String?>{};
+  final labelKeys = <int, String?>{};
+  final liveUrlsByLabel = <String, Set<String>>{};
   for (final c in chapters) {
     final url = c.url?.trim();
+    final urlKey = url == null || url.isEmpty ? null : url.getUrlWithoutDomain;
     final label = c.name == null
         ? null
         : recognition.chapterIdentityKey(mangaName, c.name!, c.scanlator ?? '');
+    urlKeys[c.id!] = urlKey;
+    labelKeys[c.id!] = label;
+    if (label != null && urlKey != null && liveUrls.contains(urlKey)) {
+      liveUrlsByLabel.putIfAbsent(label, () => <String>{}).add(urlKey);
+    }
+  }
+  // If the source serves multiple distinct live URLs that collapse to the same
+  // identity key (e.g. unnumbered multi-part titles), never merge rows on that
+  // key alone; exact URL duplicates still merge.
+  final blockedLabels = <String>{
+    ...ambiguousLabels,
+    for (final entry in liveUrlsByLabel.entries)
+      if (entry.value.length > 1) entry.key,
+  };
+  final urls = <String, int>{};
+  final labels = <String, int>{};
+  for (final c in chapters) {
+    final urlKey = urlKeys[c.id!];
+    final label = labelKeys[c.id!];
     for (final (key, map) in [
-      (url == null || url.isEmpty ? null : url.getUrlWithoutDomain, urls),
-      (label, labels),
+      (urlKey, urls),
+      (label != null && !blockedLabels.contains(label) ? label : null, labels),
     ]) {
       if (key == null) continue;
       final prior = map[key];
@@ -392,10 +409,44 @@ Future<ChapterConsolidation> consolidateChapterDuplicates(
   );
 }
 
+/// The [entries] of a series' download directories that belong to each of
+/// [chapters], by chapter id: those named as the folder/CBZ lookup names a
+/// chapter's files.
+///
+/// The entries are indexed by file name once, so that each chapter looks up
+/// its few names: matching every chapter against every entry took over a
+/// second for a long, fully downloaded series, on every refresh of it.
+Map<int, Set<String>> storedEntriesByChapter(
+  List<Chapter> chapters,
+  Iterable<String> entries,
+) {
+  final byName = <String, List<String>>{};
+  for (final path in entries) {
+    byName.putIfAbsent(p.basename(path), () => []).add(path);
+  }
+  final stored = <int, Set<String>>{};
+  for (final c in chapters) {
+    final name = c.name ?? '';
+    final (folder, archiveName, _) = _storageIdentity(c);
+    stored[c.id!] = {
+      for (final candidate in {
+        '$name.cbz',
+        '$archiveName.cbz',
+        folder,
+        '$archiveName.mp4',
+        '$name.html',
+      })
+        ...?byName[candidate],
+    };
+  }
+  return stored;
+}
+
 // Exactly the labels used by the existing folder/CBZ lookup. IDs are not part
 // of either filename, so consolidating compatible records needs no file writes.
 (String, String, String) _storageIdentity(Chapter c) => (
-  '${(c.scanlator ?? '').isEmpty ? '' : '${c.scanlator!.replaceForbiddenCharacters('_')}_'}${(c.name ?? '').replaceForbiddenCharacters('_').trim()}',
+  '${(c.scanlator ?? '').isEmpty ? '' : '${c.scanlator!.replaceForbiddenCharacters('_')}_'}${(c.name ?? '').replaceForbiddenCharacters('_').trim()}'
+      .asFolderName,
   (c.name ?? '').replaceForbiddenCharacters(' '),
   c.archivePath ?? '',
 );

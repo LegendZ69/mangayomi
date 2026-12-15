@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
@@ -12,6 +11,7 @@ import 'package:mangayomi/repositories/download_repository.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/video.dart';
 import 'package:mangayomi/modules/library/providers/file_scanner.dart';
+import 'package:mangayomi/modules/library/providers/local_import_utils.dart';
 import 'package:mangayomi/modules/manga/detail/providers/export_metadata.dart';
 import 'package:mangayomi/modules/manga/download/providers/convert_to_cbz.dart';
 import 'package:mangayomi/modules/manga/download/providers/download_gate.dart';
@@ -32,6 +32,8 @@ import 'package:mangayomi/services/download_manager/m3u8/m3u8_downloader.dart';
 import 'package:mangayomi/services/download_manager/m3u8/models/download.dart';
 import 'package:mangayomi/utils/chapter_recognition.dart';
 import 'package:mangayomi/utils/downloaded_page_file.dart';
+import 'package:mangayomi/utils/error_toast.dart';
+import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:mangayomi/utils/headers.dart';
 import 'package:mangayomi/utils/localized_message.dart';
@@ -75,6 +77,7 @@ Future<void> downloadChapter(
   // start delay/jitter (#621) apply no matter how the download was started.
   final sourceKey = chapterSourceKey(chapter);
   var acquired = false;
+  Future<void> Function()? cleanupEmptyDownloadDirs;
   try {
     final maxConcurrent = ref.read(allowConcurrentDownloadsStateProvider)
         ? ref.read(concurrentDownloadsStateProvider)
@@ -152,6 +155,13 @@ Future<void> downloadChapter(
     if (itemType != ItemType.anime) {
       await storageProvider.createDirectorySafely(chapterDirectory.path);
     }
+    cleanupEmptyDownloadDirs = () async {
+      deleteDirectoryIfEmptyOrOsJunk(chapterDirectory);
+      await cleanupEmptyDownloadDirectoryForManga(
+        manga,
+        excludingChapterId: chapter.id,
+      );
+    };
     final subtitleDirectoryBase = itemType == ItemType.anime
         ? p.join(mangaMainDirectory.path, chapterName)
         : chapterDirectory.path;
@@ -393,6 +403,7 @@ Future<void> downloadChapter(
     if (!isOk) {
       botToast(startFailure ?? "Couldn't start the download");
       await markDownloadFailed(chapter);
+      await cleanupEmptyDownloadDirs();
       if (callback != null) callback();
       keepAlive.close();
       return;
@@ -401,6 +412,7 @@ Future<void> downloadChapter(
     // Cancelled or paused during the (up to 45s) prep wait? Bail before
     // writing files.
     if (isDownloadCancelled(chapter) || downloadsPaused.value) {
+      await cleanupEmptyDownloadDirs();
       keepAlive.close();
       return;
     }
@@ -461,13 +473,15 @@ Future<void> downloadChapter(
               : itemType == ItemType.anime
               ? videoHeader
               : htmlHeader;
-          if (cookie.isNotEmpty) {
-            final userAgent = ref.read(userAgentStateProvider);
-            headers.addAll(cookie);
-            headers[HttpHeaders.userAgentHeader] = userAgent;
-          }
-          Map<String, String> pageHeaders = headers;
-          pageHeaders.addAll(page.headers ?? {});
+          // A map of its own per page: the source's headers are shared with
+          // every other request of the source, and each page keeps its own.
+          final pageHeaders = <String, String>{
+            ...headers,
+            if (cookie.isNotEmpty) ...cookie,
+            if (cookie.isNotEmpty)
+              HttpHeaders.userAgentHeader: ref.read(userAgentStateProvider),
+            ...?page.headers,
+          };
 
           if (itemType == ItemType.manga) {
             final existing = findDownloadedPageFile(chapterDirectory, index);
@@ -518,7 +532,9 @@ Future<void> downloadChapter(
         });
         // Worker callbacks are synchronous, but archive creation and writes are not.
         await progressWrites;
-        await exportCoverFromDownloadedPages();
+        if (!isDownloadCancelled(chapter)) {
+          await exportCoverFromDownloadedPages();
+        }
       }
     } else if (itemType == ItemType.novel) {
       final file = File(p.join(chapterDirectory.path, "$chapterName.html"));
@@ -536,12 +552,13 @@ Future<void> downloadChapter(
           (service) =>
               service.getHtmlContent(chapter.manga.value!.name!, chapter.url!),
         );
-        if (html.isNotEmpty) {
-          await file.writeAsString(html);
-          await setProgress(
-            DownloadProgress(1, 1, itemType, isCompleted: true),
-          );
+        // Nothing to keep (a locked chapter, say) is a failure, with a retry:
+        // left as it was, the record stayed "downloading" for good.
+        if (html.isEmpty) {
+          throw Exception('The source returned no content for this chapter');
         }
+        await file.writeAsString(html);
+        await setProgress(DownloadProgress(1, 1, itemType, isCompleted: true));
       } else {
         await setProgress(DownloadProgress(1, 1, itemType, isCompleted: true));
       }
@@ -555,6 +572,11 @@ Future<void> downloadChapter(
       callback();
     }
     await deleteEmptyAnimeEpisodeDirectory();
+    if (isDownloadCancelled(chapter)) {
+      await cleanupEmptyDownloadDirs();
+      keepAlive.close();
+      return;
+    }
     // Not awaited: the series' own cover may take its time, and the source's
     // slot is released below whatever it does.
     unawaited(
@@ -564,7 +586,14 @@ Future<void> downloadChapter(
         headers: metadataHeaders,
       ),
     );
-    await ref.read(scanLocalLibraryProvider.future);
+    // Not awaited either: the download is done whatever the scan finds, and
+    // on a large local library waiting for it held the source's slot, while
+    // a scan error was reported as a failed download.
+    if (await _inLocalFolder(mangaMainDirectory.path)) {
+      unawaited(
+        ref.read(scanLocalLibraryProvider.future).catchError((Object _) {}),
+      );
+    }
     keepAlive.close();
   } catch (e) {
     await progressWrites.catchError((Object _) {});
@@ -576,6 +605,7 @@ Future<void> downloadChapter(
       if (!isDownloadCancelled(chapter)) botToast("Download failed: $e");
       await markDownloadFailed(chapter);
     }
+    await cleanupEmptyDownloadDirs?.call();
     if (callback != null) callback();
     keepAlive.close();
   } finally {
@@ -583,6 +613,37 @@ Future<void> downloadChapter(
     if (acquired) DownloadGate.instance.release(sourceKey);
     unscheduleDownload(chapter.id);
     keepAlive.close();
+  }
+}
+
+/// Whether a download into [directory] can change what the local library
+/// scan finds: it is in one of the local [folders], or one of them is in it.
+///
+/// Downloads have their own folder, outside every local folder unless one
+/// was picked there. A scan walks every local folder and reads every cover
+/// again, and one after each finished chapter kept a large library busy for
+/// the whole batch to find nothing new.
+@visibleForTesting
+bool downloadTouchesLocalFolders(String directory, Iterable<String> folders) {
+  final key = importPathKey(directory);
+  return folders.where((folder) => folder.isNotEmpty).any((folder) {
+    final root = importPathKey(folder);
+    return root == key ||
+        p.posix.isWithin(root, key) ||
+        p.posix.isWithin(key, root);
+  });
+}
+
+Future<bool> _inLocalFolder(String directory) async {
+  try {
+    final folders = await getAllLocalFolders();
+    return downloadTouchesLocalFolders(directory, [
+      for (final folder in folders) ?folder.path,
+    ]);
+  } catch (e, stack) {
+    recordError(e, stack: stack, source: 'download local scan');
+    // Not known: scan, as before.
+    return true;
   }
 }
 

@@ -145,24 +145,36 @@ class FetchInterval {
       latestDate.day,
     );
 
-    final nowDay = DateTime(dateTime.year, dateTime.month, dateTime.day);
-    final timeSinceLatest = nowDay.difference(latestDay).inDays;
+    // Calendar days, counted in UTC: a local day across a clock change is
+    // 23 or 25 hours long, which would make the count one short.
+    final timeSinceLatest =
+        DateTime.utc(dateTime.year, dateTime.month, dateTime.day)
+            .difference(
+              DateTime.utc(latestDay.year, latestDay.month, latestDay.day),
+            )
+            .inDays;
+
+    // Added as calendar days for the same reason: Duration(days: n) lands at
+    // 23:00 of the day before once the span crosses the end of DST.
+    DateTime daysAfterLatest(int days) =>
+        DateTime(latestDay.year, latestDay.month, latestDay.day + days);
 
     if (timeSinceLatest < 0) {
       // Latest date is in the future, next update = latestDay + interval
-      return latestDay.add(Duration(days: interval));
+      return daysAfterLatest(interval);
     }
 
-    // Find which cycle we're in and return start of next cycle
+    // Find which cycle we're in and return start of next cycle. Cycles are
+    // counted and stepped with the same, possibly increased, interval: one
+    // counted with the increased interval but stepped with the original
+    // ended in the past for series not refreshed for over ten intervals.
     final effectiveInterval = _increaseInterval(
       interval,
       timeSinceLatest,
       increaseWhenOver: 10,
     );
-    final cycle = effectiveInterval > 0
-        ? timeSinceLatest ~/ effectiveInterval
-        : 0;
-    return latestDay.add(Duration(days: (cycle + 1) * interval));
+    final cycle = timeSinceLatest ~/ effectiveInterval;
+    return daysAfterLatest((cycle + 1) * effectiveInterval);
   }
 
   /// Returns the fetch window as (lowerBound, upperBound) in epoch millis.

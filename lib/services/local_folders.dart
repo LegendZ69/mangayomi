@@ -1,11 +1,15 @@
 import 'dart:io';
 
 import 'package:mangayomi/eval/model/m_bridge.dart';
+import 'package:mangayomi/models/chapter.dart';
+import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/services/local_directory_resolver.dart';
 import 'package:mangayomi/utils/localized_message.dart';
+import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:path/path.dart' as p;
 import 'package:shiori/shiori.dart';
 
@@ -145,6 +149,59 @@ Future<String> resolveLocalArchivePath(String archivePath) async {
     logContext: 'resolveLocalArchivePath',
   );
   return p.joinAll([resolvedFolder.path, ...parts.skip(1)]);
+}
+
+/// Where [manga] lies on this device, or null when nothing of it is there:
+/// the folder (or the lone file) of a series from a local folder, the first
+/// file of an imported one, the downloads folder of any other.
+Future<String?> localPathOf(Manga manga) async {
+  String? path;
+  if (manga.source == 'local') {
+    final link = manga.link;
+    if (link != null && link.isNotEmpty) {
+      path = await resolveLocalArchivePath(link);
+    }
+  } else if (manga.source == 'archive') {
+    // An imported series is its files, kept wherever they were picked from.
+    final stored = chapterRepository
+        .getAllByMangaId(manga.id)
+        .map((chapter) => chapter.archivePath)
+        .firstWhere((path) => path?.isNotEmpty ?? false, orElse: () => null);
+    if (stored != null) path = await resolveLocalArchivePath(stored);
+  } else if (manga.source != null && manga.name != null && manga.lang != null) {
+    // The folder is named from the series alone, whichever chapter asks.
+    final directory = await StorageProvider().getMangaMainDirectory(
+      Chapter(mangaId: manga.id, name: '')..manga.value = manga,
+    );
+    path = directory?.path;
+  }
+  if (path == null) return null;
+  return await FileSystemEntity.type(path) == FileSystemEntityType.notFound
+      ? null
+      : path;
+}
+
+/// Whether [manga] has anything on this device for a file manager to show:
+/// always a local series, any other once one of its chapters is in
+/// [downloadedChapterIds]. Without it, "show in file manager" could only
+/// say the series is no longer on disk, though it never was.
+bool hasSomethingOnDisk(Manga manga, Set<int> downloadedChapterIds) =>
+    (manga.isLocalArchive ?? false) ||
+    manga.chapters.any((c) => downloadedChapterIds.contains(c.id));
+
+/// Shows [path] in the system's file manager, or says it is gone: the
+/// file manager would otherwise open some parent of it without a word.
+Future<void> revealLocalPath(String? path) async {
+  if (path == null ||
+      await FileSystemEntity.type(path) == FileSystemEntityType.notFound) {
+    botToast(
+      localizedMessage((l10n) => l10n.no_longer_on_disk),
+      tone: ShioriToastTone.warning,
+      second: 3,
+    );
+    return;
+  }
+  await revealInFileManager(path);
 }
 
 List<LocalFolder> normalizeLocalFolders(List<LocalFolder> folders) {

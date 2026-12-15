@@ -60,10 +60,13 @@ class VideoFiltersSection extends ConsumerWidget {
                       min: VideoFilter.min.toDouble(),
                       max: VideoFilter.max.toDouble(),
                       divisions: VideoFilter.max - VideoFilter.min,
+                      // The picture follows every step; the Settings row,
+                      // rewritten whole, only takes the value let go of.
                       onChanged: (v) {
-                        notifier.set(filter, v.round());
+                        notifier.set(filter, v.round(), persist: false);
                         onApply(filter, v.round());
                       },
+                      onChangeEnd: (v) => notifier.set(filter, v.round()),
                     ),
                   ),
                   SizedBox(

@@ -213,5 +213,137 @@ void main() {
       expect(res.progressForPage(0), 0.0);
       expect(res.progressForPage(res.pageCount - 1), 1.0);
     });
+
+    test('Spread progress reaches 1.0 on the last spread and maps back', () {
+      // The last spread used to save the start of its first page, 0.8 for a
+      // 10-page chapter: under the 0.9 that marks a chapter read.
+      for (var pageCount = 2; pageCount <= 40; pageCount++) {
+        final res = NovelPaginationResult(
+          pages: List.filled(pageCount, '<p>x</p>'),
+          blockToPageMap: const {},
+          totalBlocks: 0,
+        );
+        final last = res.spreadCount - 1;
+        expect(
+          res.progressForSpread(last),
+          res.spreadCount > 1 ? 1.0 : 0.0,
+          reason: '$pageCount pages',
+        );
+        for (var s = 0; s < res.spreadCount; s++) {
+          final progress = res.progressForSpread(s);
+          expect(res.spreadForProgress(progress), s, reason: '$pageCount/$s');
+          // Into single-page mode it lands on a page of the same spread.
+          expect(
+            res.pageForProgress(progress) ~/ 2,
+            s,
+            reason: '$pageCount/$s',
+          );
+        }
+      }
+    });
+
+    test('A chapter in <section> is paginated by its paragraphs', () {
+      // EPUB chapter bodies sit in <section>; taken as one inline run, the
+      // chapter became one block, clipped to one page when it had a picture.
+      final buffer = StringBuffer('<div id="readerViewContent"><section>');
+      buffer.write('<img src="../Images/a.png"/>');
+      for (int i = 0; i < 40; i++) {
+        buffer.write(
+          '<p>Paragraph $i: <i>This</i> is a sample paragraph long enough to take a few lines of the page.</p>',
+        );
+      }
+      buffer.write('</section></div>');
+
+      final res = NovelPaginator.paginate(
+        htmlContent: buffer.toString(),
+        pageWidth: 400,
+        pageHeight: 500,
+        fontSize: 16,
+        lineHeight: 1.5,
+      );
+
+      expect(res.pageCount, greaterThan(1));
+      expect(res.pages.first, contains('<img'));
+      for (final page in res.pages) {
+        expect(page, contains('<p>'));
+        expect(page, contains('<i>This</i>'));
+      }
+      expect(res.pages.last, contains('Paragraph 39'));
+    });
+
+    test('Wrappers without a picture keep their paragraphs and formatting', () {
+      final buffer = StringBuffer(
+        '<div id="readerViewContent"><article><span class="c">',
+      );
+      for (int i = 0; i < 40; i++) {
+        buffer.write(
+          '<p>Paragraph $i: <em>This</em> is a sample paragraph long enough to take a few lines.</p>',
+        );
+      }
+      buffer.write('</span></article></div>');
+
+      final res = NovelPaginator.paginate(
+        htmlContent: buffer.toString(),
+        pageWidth: 400,
+        pageHeight: 500,
+        fontSize: 16,
+        lineHeight: 1.5,
+      );
+
+      expect(res.pageCount, greaterThan(1));
+      for (final page in res.pages) {
+        expect(page, contains('<em>This</em>'));
+      }
+    });
+
+    test('Unwrapped wrappers keep a linked picture and hide a stylesheet', () {
+      // A <style> unwrapped like a <section> showed its rules as a
+      // paragraph; a picture in an <a> with no text beside it was dropped.
+      const html =
+          '<div id="readerViewContent"><section>'
+          '<style>.c { color: red; }</style>'
+          '<a href="https://x"><img src="a.png"/></a>'
+          '<p>Text</p>'
+          '</section></div>';
+
+      final res = NovelPaginator.paginate(
+        htmlContent: html,
+        pageWidth: 400,
+        pageHeight: 600,
+        fontSize: 16,
+        lineHeight: 1.5,
+      );
+
+      final page = res.pages.join();
+      expect(page, isNot(contains('<p>.c { color: red; }</p>')));
+      expect(page, contains('<style>'));
+      expect(page, contains('<img src="a.png">'));
+      expect(page, contains('<p>Text</p>'));
+    });
+
+    test('Spaces around inline tags in bare text and <p> with <br> stay', () {
+      const html =
+          '<div id="readerViewContent">  He said <i>no</i> loudly.<br>'
+          '<b>One</b> <i>two</i>\n'
+          '<p>She  said <a href="https://x">yes</a> softly.<br>Next line</p>'
+          '</div>';
+
+      final res = NovelPaginator.paginate(
+        htmlContent: html,
+        pageWidth: 400,
+        pageHeight: 600,
+        fontSize: 16,
+        lineHeight: 1.5,
+      );
+
+      final page = res.pages.join();
+      expect(page, contains('<p>He said <i>no</i> loudly.</p>'));
+      expect(page, contains('<p><b>One</b> <i>two</i></p>'));
+      expect(
+        page,
+        contains('<p>She said <a href="https://x">yes</a> softly.</p>'),
+      );
+      expect(page, contains('<p>Next line</p>'));
+    });
   });
 }

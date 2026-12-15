@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/eval/aidoku/aidoku_ext_dart.dart' as aidoku;
 import 'package:mangayomi/eval/interface.dart';
@@ -29,6 +29,33 @@ class AidokuExtensionService implements ExtensionService {
 
   AidokuExtensionService(this.source);
 
+  /// Where this row keeps its Aidoku settings. Every language of a package
+  /// is a row of its own with the same package id, so the id alone would
+  /// give the French row the languages the English one set first.
+  static String settingsNamespaceFor(Source source) => 'mangayomi.${source.id}';
+
+  /// The client the engine's requests go through; a test gives its own.
+  @visibleForTesting
+  http.Client createHttpClient() {
+    try {
+      return MClient.init(source: source.toMSource());
+    } catch (_) {
+      return http.Client();
+    }
+  }
+
+  /// Answers one request of the engine, as the engine itself would ask.
+  @visibleForTesting
+  Future<rust.AidokuNetResponse> handleRequest(rust.AidokuNetRequest req) =>
+      _handleRustHttpRequest(req);
+
+  /// The engine for [wasmBytes]; a test gives a fake one.
+  @visibleForTesting
+  Future<aidoku.AidokuRunner> createRunner(
+    Uint8List wasmBytes,
+    String sourceKey,
+  ) => _runnerFactory(wasmBytes, sourceKey);
+
   Future<rust.AidokuNetResponse> _handleRustHttpRequest(
     rust.AidokuNetRequest req,
   ) async {
@@ -37,12 +64,7 @@ class AidokuExtensionService implements ExtensionService {
         'AidokuService:HTTP',
         'Request: ${req.method} ${req.url} (headers: ${req.headers.length}, body: ${req.body?.length})',
       );
-      http.Client client;
-      try {
-        client = MClient.init(source: source.toMSource());
-      } catch (_) {
-        client = http.Client();
-      }
+      final client = createHttpClient();
       final uri = Uri.parse(req.url);
       final request = http.Request(req.method.toUpperCase(), uri);
       for (final (k, v) in req.headers) {
@@ -54,8 +76,13 @@ class AidokuExtensionService implements ExtensionService {
       final timeout = req.timeoutMs > BigInt.zero
           ? Duration(milliseconds: req.timeoutMs.toInt())
           : const Duration(seconds: 60);
-      final streamed = await client.send(request).timeout(timeout);
-      final response = await http.Response.fromStream(streamed);
+      // The body is inside the timeout too: send() completes once the
+      // headers are in, and a server that stalls mid-body held the engine's
+      // call, and the screen waiting on it, for good.
+      final response = await client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(timeout);
       aidoku.AidokuLogger.log(
         'AidokuService:HTTP',
         'Response: ${response.statusCode} (${response.bodyBytes.length} bytes) for ${req.url}',
@@ -101,6 +128,7 @@ class AidokuExtensionService implements ExtensionService {
       return _aidokuSource!;
     }
 
+    final namespace = settingsNamespaceFor(source);
     final code = source.sourceCode ?? '';
     if (code.isNotEmpty) {
       // Check if sourceCode is a file path
@@ -108,24 +136,27 @@ class AidokuExtensionService implements ExtensionService {
       if (file.existsSync()) {
         _aidokuSource = await aidoku.Source.loadFromAix(
           file,
-          runnerFactory: _runnerFactory,
+          runnerFactory: createRunner,
           defaultLanguage: source.lang,
+          settingsNamespace: namespace,
         );
       } else {
+        // Assume base64 encoded .aix archive bytes. Only a failed decode
+        // means it is not: an error past that is the engine's own reason,
+        // and retrying it as a path replaced it with "file name too long"
+        // carrying the whole package.
+        Uint8List? bytes;
         try {
-          // Assume base64 encoded .aix archive bytes
-          final bytes = base64Decode(code);
+          bytes = base64Decode(code);
+        } on FormatException {
+          bytes = null;
+        }
+        if (bytes != null) {
           _aidokuSource = await aidoku.Source.loadFromAixBytes(
             bytes,
-            runnerFactory: _runnerFactory,
+            runnerFactory: createRunner,
             defaultLanguage: source.lang,
-          );
-        } catch (_) {
-          // If not base64, try to read as utf8 path or string
-          _aidokuSource = await aidoku.Source.loadFromAix(
-            File(code),
-            runnerFactory: _runnerFactory,
-            defaultLanguage: source.lang,
+            settingsNamespace: namespace,
           );
         }
       }
@@ -135,8 +166,9 @@ class AidokuExtensionService implements ExtensionService {
       if (file.existsSync()) {
         _aidokuSource = await aidoku.Source.loadFromAix(
           file,
-          runnerFactory: _runnerFactory,
+          runnerFactory: createRunner,
           defaultLanguage: source.lang,
+          settingsNamespace: namespace,
         );
       }
     }
@@ -148,9 +180,24 @@ class AidokuExtensionService implements ExtensionService {
     }
 
     _isInitialized = true;
-    try {
-      _cachedFilters = await _aidokuSource!.getSearchFilters();
-    } catch (_) {}
+
+    // What each saved key is, so its value goes back in the type the
+    // source reads.
+    final settingsByKey = <String, aidoku.SettingValue>{};
+    void collect(List<aidoku.Setting> settings) {
+      for (final s in settings) {
+        final v = s.value;
+        if (v is aidoku.GroupSetting) {
+          collect(v.items);
+        } else if (v is aidoku.PageSetting) {
+          collect(v.items);
+        } else if (s.key.isNotEmpty) {
+          settingsByKey[s.key] = v;
+        }
+      }
+    }
+
+    collect(_aidokuSource!.staticSettings);
 
     // Restore any user-saved preferences from database into SettingsStore and Rust engine
     try {
@@ -158,13 +205,17 @@ class AidokuExtensionService implements ExtensionService {
       for (final pref in savedPrefs) {
         if (pref.key == null || pref.key!.isEmpty) continue;
         final key = pref.key!;
+        final setting = settingsByKey[key];
         dynamic val;
         if (pref.listPreference != null) {
           final p = pref.listPreference!;
-          val =
-              (p.entryValues != null &&
-                  p.valueIndex != null &&
-                  p.valueIndex! < p.entryValues!.length)
+          // A segment's value is its index. Rows saved before carry the
+          // indices as strings, and '1' read as an i32 is -1.
+          val = setting is aidoku.SegmentSetting
+              ? p.valueIndex
+              : (p.entryValues != null &&
+                    p.valueIndex != null &&
+                    p.valueIndex! < p.entryValues!.length)
               ? p.entryValues![p.valueIndex!]
               : p.valueIndex;
         } else if (pref.checkBoxPreference != null) {
@@ -175,22 +226,39 @@ class AidokuExtensionService implements ExtensionService {
           val = pref.multiSelectListPreference!.values;
         } else if (pref.editTextPreference != null) {
           val = pref.editTextPreference!.value;
+          // An optional text left empty is unset for the source, which then
+          // takes its own fallback, as in Aidoku; '' would replace it.
+          if (val == '' &&
+              setting is aidoku.TextSetting &&
+              setting.defaultValue == null) {
+            aidoku.SettingsStore.shared.setValue('$namespace.$key', null);
+            continue;
+          }
         }
         if (val != null) {
-          aidoku.SettingsStore.shared.setValue(
-            '${_aidokuSource!.key}.$key',
-            val,
-          );
-          aidoku.SettingsStore.shared.setValue(key, val);
+          aidoku.SettingsStore.shared.setValue('$namespace.$key', val);
         }
       }
     } catch (_) {}
+    // The engine gets these on other threads, in no set order: wait for
+    // them before its first call, which may read them.
+    await aidoku.SettingsStore.shared.flush();
 
     return _aidokuSource!;
   }
 
+  /// Asked only where filters are used: dynamic ones run the source, which
+  /// usually means a request, and every listing, detail and page list
+  /// paid for it first.
+  Future<void> _loadFilters(aidoku.Source s) async {
+    if (_cachedFilters != null) return;
+    try {
+      _cachedFilters = await s.getSearchFilters();
+    } catch (_) {}
+  }
+
   Future<m_filter.FilterList> fetchFilterList() async {
-    await _ensureInitialized();
+    await _loadFilters(await _ensureInitialized());
     return getFilterList();
   }
 
@@ -213,12 +281,22 @@ class AidokuExtensionService implements ExtensionService {
   Map<String, String> getHeaders() {
     final headers = <String, String>{};
 
-    final key = _aidokuSource?.key;
-    final activeUrl = key != null
-        ? (aidoku.SettingsStore.shared.object('$key.url') ??
-                  aidoku.SettingsStore.shared.object('url'))
-              ?.toString()
-        : aidoku.SettingsStore.shared.object('url')?.toString();
+    // Saved at install from this very method: what is worked out below is
+    // newer, the user's choice of address included, and goes over it.
+    if (source.headers != null && source.headers!.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(source.headers!);
+        if (decoded is Map) {
+          decoded.forEach((k, v) {
+            if (k != null && v != null) {
+              headers[k.toString()] = v.toString();
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
+    final activeUrl = _chosenBaseUrl();
     final baseUrl = (activeUrl != null && activeUrl.isNotEmpty)
         ? activeUrl
         : (sourceBaseUrl.isNotEmpty ? sourceBaseUrl : (source.baseUrl ?? ''));
@@ -237,20 +315,34 @@ class AidokuExtensionService implements ExtensionService {
     headers['Accept'] =
         'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
 
-    if (source.headers != null && source.headers!.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(source.headers!);
-        if (decoded is Map) {
-          decoded.forEach((k, v) {
-            if (k != null && v != null) {
-              headers[k.toString()] = v.toString();
-            }
-          });
-        }
-      } catch (_) {}
-    }
-
     return headers;
+  }
+
+  /// This source's own choice of address, if it made one. Never the bare
+  /// 'url' key: every Aidoku source with a mirror setting writes that one,
+  /// so it holds whichever source ran last.
+  String? _chosenBaseUrl() {
+    if (_aidokuSource != null) {
+      return aidoku.SettingsStore.shared
+          .object('${settingsNamespaceFor(source)}.url')
+          ?.toString();
+    }
+    // Before the engine runs its saved values are not restored yet, but the
+    // source's saved row is its own.
+    if (source.id == null) return null;
+    final pref = sourcePreferenceRepository.findByKey(source.id, 'url');
+    final list = pref?.listPreference;
+    if (list != null) {
+      final values = list.entryValues;
+      final index = list.valueIndex;
+      return (values != null &&
+              index != null &&
+              index >= 0 &&
+              index < values.length)
+          ? values[index]
+          : null;
+    }
+    return pref?.editTextPreference?.value;
   }
 
   @override
@@ -296,6 +388,7 @@ class AidokuExtensionService implements ExtensionService {
   @override
   Future<MPages> search(String query, int page, List<dynamic> filters) async {
     final s = await _ensureInitialized();
+    if (filters.isNotEmpty) await _loadFilters(s);
     final filterValues = _mapMangayomiFiltersToAidoku(filters);
     final res = await s.getSearchMangaList(query, page, filterValues);
     return _mapMangaPageResult(res);
@@ -551,11 +644,17 @@ class AidokuExtensionService implements ExtensionService {
         );
       } else if (config is aidoku.FilterTypeCheck) {
         final canExclude = config.canExclude;
+        // The box's own label; the title is the heading it sits under and
+        // only stands in for a missing name, as in Aidoku. The id stays the
+        // type, which is what the search sends.
+        final checkName = config.name?.isNotEmpty == true
+            ? config.name!
+            : filterTitle;
         if (canExclude) {
           list.add(
             m_filter.TriStateFilter(
               filterId,
-              filterTitle,
+              checkName,
               filterId,
               'TriState',
               state: config.defaultValue == true ? 1 : 0,
@@ -565,7 +664,7 @@ class AidokuExtensionService implements ExtensionService {
           list.add(
             m_filter.CheckBoxFilter(
               filterId,
-              filterTitle,
+              checkName,
               filterId,
               'CheckBoxFilter',
               state: config.defaultValue ?? false,
@@ -608,7 +707,7 @@ class AidokuExtensionService implements ExtensionService {
   List<SourcePreference> getSourcePreferences() {
     var s = _aidokuSource;
     List<aidoku.Setting> settings = s?.getSettingsSync() ?? [];
-    String sourceKey = s?.key ?? '';
+    final namespace = settingsNamespaceFor(source);
 
     if (settings.isEmpty) {
       final code = source.sourceCode ?? '';
@@ -651,7 +750,6 @@ class AidokuExtensionService implements ExtensionService {
             }
           }
           if (sourceInfo != null) {
-            sourceKey = sourceInfo.info.id;
             final allUrls = <String>[];
             if (sourceInfo.info.url != null) allUrls.add(sourceInfo.info.url!);
             if (sourceInfo.info.urls != null) {
@@ -662,8 +760,9 @@ class AidokuExtensionService implements ExtensionService {
               sourceInfo.info.languages,
               allUrls,
               staticSettings,
-              sourceKey,
+              sourceInfo.info.id,
               defaultLanguage: source.lang,
+              settingsNamespace: namespace,
             );
           }
         } catch (_) {}
@@ -703,9 +802,7 @@ class AidokuExtensionService implements ExtensionService {
 
       if (key.isEmpty) return;
 
-      final currentVal =
-          aidoku.SettingsStore.shared.object('$sourceKey.$key') ??
-          aidoku.SettingsStore.shared.object(key);
+      final currentVal = aidoku.SettingsStore.shared.object('$namespace.$key');
 
       if (val is aidoku.ToggleSetting) {
         final bool isChecked = currentVal is bool
@@ -760,7 +857,10 @@ class AidokuExtensionService implements ExtensionService {
               .where((e) => e.isNotEmpty)
               .toList();
         } else {
-          selectedValues = val.defaultValue ?? entryValues;
+          // Nothing stored and no default is nothing chosen, as in Aidoku.
+          // Every option was shown ticked, and opening the settings saved
+          // that for the source to apply.
+          selectedValues = val.defaultValue ?? <String>[];
         }
         preferences.add(
           SourcePreference(
@@ -777,7 +877,9 @@ class AidokuExtensionService implements ExtensionService {
         );
       } else if (val is aidoku.SegmentSetting) {
         final entries = val.options;
-        final entryValues = List.generate(entries.length, (i) => i.toString());
+        // No entry values: the value saved and sent is then valueIndex, an
+        // int as the source reads it. As strings, '1' read as an i32 is -1.
+        final entryValues = <String>[];
         final selectedIdx = currentVal is int
             ? currentVal
             : (int.tryParse(currentVal?.toString() ?? '') ??
@@ -872,15 +974,11 @@ class AidokuExtensionService implements ExtensionService {
 
   MManga _mapMangaToMManga(aidoku.Manga m, String fallbackUrl) {
     final mangaKey = m.key.isNotEmpty ? m.key : _extractMangaKey(fallbackUrl);
-    final mangaUrl = m.url ?? _extractMangaUrl(fallbackUrl);
+    final mangaUrl = m.url ?? _extractMangaUrl(fallbackUrl) ?? '';
 
     final chapters = m.chapters?.map((c) {
       return MChapter(
-        name:
-            c.title ??
-            (c.chapterNumber != null
-                ? 'Chapter ${c.chapterNumber}'
-                : 'Chapter'),
+        name: aidokuChapterName(c),
         url: '${c.url ?? ''}|${c.key}|$mangaKey|$mangaUrl',
         dateUpload: c.dateUploaded != null
             ? '${c.dateUploaded!.millisecondsSinceEpoch}'
@@ -1060,17 +1158,23 @@ class AidokuExtensionService implements ExtensionService {
     return url;
   }
 
-  String _extractMangaUrl(String url) {
+  /// Null when the link holds no address: the source was given none and
+  /// gets none back. A made-up one (':///|key') was requested by sources
+  /// that prefer the url, and handed back it grew by '|key' every refresh.
+  String? _extractMangaUrl(String url) {
     if (url.contains('|')) {
       final parts = url.split('|');
       if (parts.length >= 4 && parts[3].startsWith('http')) return parts[3];
       if (parts.isNotEmpty && parts[0].startsWith('http')) return parts[0];
+      return null;
     }
     final uri = Uri.tryParse(url);
-    if (uri != null && uri.pathSegments.isNotEmpty) {
+    if (uri != null &&
+        (uri.isScheme('http') || uri.isScheme('https')) &&
+        uri.pathSegments.isNotEmpty) {
       return '${uri.scheme}://${uri.host}/${uri.pathSegments.first}';
     }
-    return url;
+    return null;
   }
 
   String _extractChapterKey(String url) {
@@ -1097,11 +1201,61 @@ class AidokuExtensionService implements ExtensionService {
     return url;
   }
 
-  String _extractChapterUrl(String url) {
+  /// Null when the link holds no address, as for [_extractMangaUrl]: the
+  /// whole composite was sent as the chapter's url.
+  String? _extractChapterUrl(String url) {
     if (url.contains('|')) {
       final parts = url.split('|');
       if (parts.isNotEmpty && parts[0].startsWith('http')) return parts[0];
+      return null;
     }
-    return url;
+    return url.startsWith('http') ? url : null;
   }
+}
+
+/// The name a chapter is listed, sorted, tracked and downloaded under.
+///
+/// Aidoku gives the title without the numbers, so they are put back in
+/// front of it: alone, distinct chapters shared a name (and a download
+/// folder), and an empty title gave a blank row. Numbers come from f32s,
+/// where 10.1 arrives as 10.100000381469727.
+@visibleForTesting
+String aidokuChapterName(aidoku.Chapter c) {
+  String number(double v) {
+    // round() throws on NaN and infinity, and one such chapter would fail
+    // the whole detail load.
+    if (!v.isFinite) return v.toString();
+    final rounded = (v * 1000).round() / 1000;
+    return rounded == rounded.truncateToDouble()
+        ? rounded.toInt().toString()
+        : rounded.toString();
+  }
+
+  final title = c.title?.trim() ?? '';
+  final chapter = c.chapterNumber;
+  final volume = c.volumeNumber;
+  if (title.isEmpty && volume == null) {
+    return chapter != null ? 'Chapter ${number(chapter)}' : 'Chapter';
+  }
+  final prefix = [
+    if (volume != null) 'Vol.${number(volume)}',
+    if (chapter != null) 'Ch.${number(chapter)}',
+  ].join(' ');
+  if (title.isEmpty) return prefix;
+  return prefix.isEmpty ? title : '$prefix - $title';
+}
+
+/// The page on the source's site for an Aidoku [link], or null when
+/// [source] is not an Aidoku source.
+///
+/// Aidoku links are '<url>|<key>' for an entry and
+/// '<url>|<key>|<mangaKey>|<mangaUrl>' for a chapter, so the usual base URL
+/// plus path sent the key, percent-encoded, as part of the path. A link
+/// without an address opens the site itself.
+String? aidokuWebUrl(Source source, String link) {
+  if (source.sourceCodeLanguage != SourceCodeLanguage.aidoku) return null;
+  final parts = link.split('|');
+  if (parts.first.startsWith('http')) return parts.first;
+  if (parts.length >= 4 && parts[3].startsWith('http')) return parts[3];
+  return source.baseUrl ?? '';
 }

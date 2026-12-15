@@ -202,7 +202,9 @@ class MTorrentServer {
             return libmtorrentserver_ffi.start(config);
           });
         }
-        _setBtServerPort(port);
+        // Awaited: the URLs below read the port back from settings, and the
+        // write is queued, so they would otherwise still carry the old one.
+        await _setBtServerPort(port);
       }
       url = isFilePath ? archivePath! : url!;
       bool isMagnet = url.startsWith("magnet:?");
@@ -284,6 +286,7 @@ String get _baseUrl {
   return "http://$address:$port";
 }
 
-void _setBtServerPort(int newPort) {
-  settingsRepository.update((s) => s.btServerPort = newPort);
-}
+// This process's port, not a settings change: it must not make this device's
+// settings win the next sync (see deviceLocalSettingsKeys).
+Future<void> _setBtServerPort(int newPort) =>
+    settingsRepository.updateLocalState((s) => s.btServerPort = newPort);

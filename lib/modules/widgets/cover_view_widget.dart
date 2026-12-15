@@ -182,6 +182,7 @@ class _CoverViewWidgetState extends State<CoverViewWidget> {
                         : Ink.image(
                             fit: BoxFit.cover,
                             image: widget.image!,
+                            onImageError: (_, _) {},
                             child: Stack(
                               children: [
                                 ?selection,

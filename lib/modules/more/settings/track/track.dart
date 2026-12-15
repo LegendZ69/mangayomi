@@ -163,7 +163,26 @@ class TrackScreen extends ConsumerWidget {
   }
 }
 
-Future<void> _showDialogLogin(BuildContext context, WidgetRef ref) async {
+Future<void> _showDialogLogin(BuildContext context, WidgetRef ref) =>
+    showDialog(
+      context: context,
+      builder: (_) => _KitsuLoginDialog(widgetRef: ref),
+    );
+
+/// Owns its controllers and focus nodes, so they outlive the dialog's
+/// closing animation, which still reads them; and answers a login only
+/// while it is open, as Cancel stays enabled meanwhile.
+class _KitsuLoginDialog extends StatefulWidget {
+  const _KitsuLoginDialog({required this.widgetRef});
+
+  /// The screen's: the tracker's provider is keyed on it.
+  final WidgetRef widgetRef;
+
+  @override
+  State<_KitsuLoginDialog> createState() => _KitsuLoginDialogState();
+}
+
+class _KitsuLoginDialogState extends State<_KitsuLoginDialog> {
   final passwordController = TextEditingController();
   final emailController = TextEditingController();
   final emailFocusNode = FocusNode();
@@ -172,123 +191,121 @@ Future<void> _showDialogLogin(BuildContext context, WidgetRef ref) async {
   String errorMessage = "";
   bool isLoading = false;
   bool obscureText = true;
-  final l10n = l10nLocalizations(context)!;
+
   void updateCanLogin() {
     canLogin =
         emailController.text.trim().isNotEmpty &&
         passwordController.text.isNotEmpty;
   }
 
-  await showDialog(
-    context: context,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setState) {
-        void doLogin() async {
-          setState(() {
-            isLoading = true;
-            errorMessage = "";
-          });
-          final email = emailController.text.trim();
-          final password = passwordController.text;
-          final res = await ref
-              .read(
-                kitsuProvider(
-                  syncId: TrackerProviders.kitsu.syncId,
-                  widgetRef: ref,
-                ).notifier,
-              )
-              .login(email, password);
-          if (!res.$1) {
-            setState(() {
-              isLoading = false;
-              errorMessage = res.$2;
-            });
-          } else {
-            TextInput.finishAutofillContext();
-            if (context.mounted) {
-              Navigator.pop(context);
-            }
-          }
-        }
+  void doLogin() async {
+    setState(() {
+      isLoading = true;
+      errorMessage = "";
+    });
+    final email = emailController.text.trim();
+    final password = passwordController.text;
+    final res = await widget.widgetRef
+        .read(
+          kitsuProvider(
+            syncId: TrackerProviders.kitsu.syncId,
+            widgetRef: widget.widgetRef,
+          ).notifier,
+        )
+        .login(email, password);
+    if (!mounted) return;
+    if (!res.$1) {
+      setState(() {
+        isLoading = false;
+        errorMessage = res.$2;
+      });
+    } else {
+      TextInput.finishAutofillContext();
+      Navigator.pop(context);
+    }
+  }
 
-        return ShioriDialog(
-          title: l10n.login_into("Kitsu"),
-          content: AutofillGroup(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: ShioriSpace.s16,
-              children: [
-                TextField(
-                  controller: emailController,
-                  focusNode: emailFocusNode,
-                  keyboardType: TextInputType.emailAddress,
-                  textInputAction: TextInputAction.next,
-                  autofillHints: const [
-                    AutofillHints.email,
-                    AutofillHints.username,
-                  ],
-                  autofocus: !isTv,
-                  onChanged: (_) => setState(updateCanLogin),
-                  onSubmitted: (_) => passwordFocusNode.requestFocus(),
-                  decoration: InputDecoration(labelText: l10n.email_adress),
-                ),
-                TextField(
-                  controller: passwordController,
-                  focusNode: passwordFocusNode,
-                  obscureText: obscureText,
-                  onChanged: (_) => setState(updateCanLogin),
-                  keyboardType: TextInputType.visiblePassword,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) {
-                    if (canLogin && !isLoading) doLogin();
-                  },
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  autofillHints: const [AutofillHints.password],
-                  decoration: InputDecoration(
-                    labelText: l10n.password,
-                    errorText: errorMessage.isEmpty ? null : errorMessage,
-                    errorMaxLines: 3,
-                    suffixIcon: IconButton(
-                      tooltip: obscureText
-                          ? l10n.show_password
-                          : l10n.hide_password,
-                      onPressed: () =>
-                          setState(() => obscureText = !obscureText),
-                      icon: Icon(
-                        obscureText
-                            ? Symbols.visibility_rounded
-                            : Symbols.visibility_off_rounded,
-                      ),
-                    ),
+  @override
+  void dispose() {
+    emailController.dispose();
+    passwordController.dispose();
+    emailFocusNode.dispose();
+    passwordFocusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = l10nLocalizations(context)!;
+
+    return ShioriDialog(
+      title: l10n.login_into("Kitsu"),
+      content: AutofillGroup(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: ShioriSpace.s16,
+          children: [
+            TextField(
+              controller: emailController,
+              focusNode: emailFocusNode,
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              autofillHints: const [
+                AutofillHints.email,
+                AutofillHints.username,
+              ],
+              autofocus: !isTv,
+              onChanged: (_) => setState(updateCanLogin),
+              onSubmitted: (_) => passwordFocusNode.requestFocus(),
+              decoration: InputDecoration(labelText: l10n.email_adress),
+            ),
+            TextField(
+              controller: passwordController,
+              focusNode: passwordFocusNode,
+              obscureText: obscureText,
+              onChanged: (_) => setState(updateCanLogin),
+              keyboardType: TextInputType.visiblePassword,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                if (canLogin && !isLoading) doLogin();
+              },
+              enableSuggestions: false,
+              autocorrect: false,
+              autofillHints: const [AutofillHints.password],
+              decoration: InputDecoration(
+                labelText: l10n.password,
+                errorText: errorMessage.isEmpty ? null : errorMessage,
+                errorMaxLines: 3,
+                suffixIcon: IconButton(
+                  tooltip: obscureText
+                      ? l10n.show_password
+                      : l10n.hide_password,
+                  onPressed: () => setState(() => obscureText = !obscureText),
+                  icon: Icon(
+                    obscureText
+                        ? Symbols.visibility_rounded
+                        : Symbols.visibility_off_rounded,
                   ),
                 ),
-              ],
-            ),
-          ),
-          actions: [
-            ShioriButton.quiet(
-              label: l10n.cancel,
-              onPressed: () => Navigator.pop(context),
-            ),
-            if (isLoading)
-              const Padding(
-                padding: EdgeInsets.all(ShioriSpace.s8),
-                child: ShioriLoading.inline(),
-              )
-            else
-              ShioriButton(
-                label: l10n.login,
-                onPressed: canLogin ? doLogin : null,
               ),
+            ),
           ],
-        );
-      },
-    ),
-  );
-  emailController.dispose();
-  passwordController.dispose();
-  emailFocusNode.dispose();
-  passwordFocusNode.dispose();
+        ),
+      ),
+      actions: [
+        ShioriButton.quiet(
+          label: l10n.cancel,
+          onPressed: () => Navigator.pop(context),
+        ),
+        if (isLoading)
+          const Padding(
+            padding: EdgeInsets.all(ShioriSpace.s8),
+            child: ShioriLoading.inline(),
+          )
+        else
+          ShioriButton(label: l10n.login, onPressed: canLogin ? doLogin : null),
+      ],
+    );
+  }
 }

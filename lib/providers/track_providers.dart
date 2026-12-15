@@ -20,11 +20,17 @@ class Tracks extends _$Tracks {
     }
   }
 
+  // login() and logout() change what the provider holds as well as the row.
+  // While something watches the provider (the tracker library's title) it is
+  // not read again, and setRefreshing() saves the whole row it holds: after a
+  // token refresh that put the expired token back over the new one.
   void login(TrackPreference trackPreference) {
+    state = trackPreference;
     trackRepository.savePreference(trackPreference);
   }
 
   void logout() {
+    state = null;
     trackRepository.deletePreference(syncId!);
   }
 

@@ -382,6 +382,59 @@ abstract class _$AskDownloadDestinationState extends $Notifier<bool> {
   }
 }
 
+@ProviderFor(AutoAddLocalSeriesState)
+final autoAddLocalSeriesStateProvider = AutoAddLocalSeriesStateProvider._();
+
+final class AutoAddLocalSeriesStateProvider
+    extends $NotifierProvider<AutoAddLocalSeriesState, bool> {
+  AutoAddLocalSeriesStateProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'autoAddLocalSeriesStateProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$autoAddLocalSeriesStateHash();
+
+  @$internal
+  @override
+  AutoAddLocalSeriesState create() => AutoAddLocalSeriesState();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(bool value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<bool>(value),
+    );
+  }
+}
+
+String _$autoAddLocalSeriesStateHash() =>
+    r'483f20d1a1e961cacf28ebe0653c8914c3ff6fef';
+
+abstract class _$AutoAddLocalSeriesState extends $Notifier<bool> {
+  bool build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<bool, bool>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<bool, bool>,
+              bool,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
 @ProviderFor(DownloadDelaySecondsState)
 final downloadDelaySecondsStateProvider = DownloadDelaySecondsStateProvider._();
 

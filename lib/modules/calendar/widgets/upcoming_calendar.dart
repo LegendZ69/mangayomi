@@ -33,16 +33,27 @@ class _UpcomingCalendarState extends State<UpcomingCalendar> {
   @override
   void initState() {
     super.initState();
-    _focusedDay = widget.selectedYearMonth;
+    // Today in the current month, so a week view opens on this week.
+    final now = DateTime.now();
+    _focusedDay = _isSameMonth(widget.selectedYearMonth, now)
+        ? now
+        : widget.selectedYearMonth;
   }
 
   @override
   void didUpdateWidget(covariant UpcomingCalendar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.selectedYearMonth != widget.selectedYearMonth) {
+    // Only a month the calendar is not on moves it. The month it reports
+    // itself comes back here as the 1st, and taking that sent a week view
+    // to the week of the 1st (and the earliest month before the first day).
+    if (oldWidget.selectedYearMonth != widget.selectedYearMonth &&
+        !_isSameMonth(widget.selectedYearMonth, _focusedDay)) {
       _focusedDay = widget.selectedYearMonth;
     }
   }
+
+  static bool _isSameMonth(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month;
 
   @override
   Widget build(BuildContext context) {

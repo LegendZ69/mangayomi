@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:mangayomi/modules/more/data_and_storage/providers/backup.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
+import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/services/backup_password_storage.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:path/path.dart' as p;
 import 'package:mangayomi/utils/error_toast.dart';
@@ -10,10 +12,23 @@ part 'pre_import_backup.g.dart';
 
 Future<String> createLibrarySafetyBackup() async {
   final dir = await _snapshotDirectory();
+  // The snapshot lies in the app's folder, shared storage on Android and
+  // Documents on desktop. It is encrypted as every other backup is when the
+  // user turned that on, unless no password is stored: a snapshot that
+  // failed would leave the change it guards without a way back.
+  final encrypt =
+      (settingsRepository.currentOrNull?.backupEncryptionEnabled ?? false) &&
+      await BackupPasswordStorage.get() != null;
   return writeMangayomiBackupZip(
-    list: const [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    // Not 8, the tracker logins: they are sensitive and only in a backup the
+    // user asked to have them in, and a restore of the snapshot without them
+    // keeps the current ones.
+    list: const [0, 1, 2, 3, 4, 5, 6, 7, 9, 10],
     directory: dir.path,
-    encrypt: false,
+    encrypt: encrypt,
+    // Nor the cookies in the settings, the sources' login sessions, for the
+    // same reason (sync leaves them out too).
+    includeCookies: false,
   );
 }
 
@@ -67,6 +82,32 @@ Future<void> clearLastLibrarySnapshot() async {
     if (await snapshotFile.exists()) await snapshotFile.delete();
   }
   if (await file.exists()) await file.delete();
+}
+
+/// Drops the snapshot at [backupPath], just rolled back to, and the newer
+/// ones: they were taken after it, of states the roll back has undone.
+///
+/// The older ones stay. A roll back used to delete every snapshot, so the
+/// changes before the one undone could no longer be undone.
+Future<void> discardLibrarySnapshotsFrom(String backupPath) async {
+  final file = await _snapshotMetaFile();
+  final current = await _readSnapshots(file);
+  // Newest first, as writeLastLibrarySnapshot keeps them.
+  final index = current.indexWhere((s) => s.backupPath == backupPath);
+  final dropped = index < 0
+      ? const <LibrarySafetySnapshot>[]
+      : current.sublist(0, index + 1);
+  for (final path in {backupPath, ...dropped.map((s) => s.backupPath)}) {
+    final snapshotFile = File(path);
+    if (await snapshotFile.exists()) await snapshotFile.delete();
+  }
+  if (index < 0) return;
+  final kept = current.sublist(index + 1);
+  if (kept.isEmpty) {
+    if (await file.exists()) await file.delete();
+    return;
+  }
+  await file.writeAsString(jsonEncode(kept.map((s) => s.toJson()).toList()));
 }
 
 Future<List<LibrarySafetySnapshot>> _readSnapshots(File file) async {

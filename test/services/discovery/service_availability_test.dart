@@ -1,6 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/services/crash_report.dart';
 import 'package:mangayomi/services/discovery/service_availability.dart';
 import 'package:mangayomi/services/anilist_discovery.dart';
 import 'package:mangayomi/services/discovery/kitsu_discovery.dart';
@@ -86,6 +90,28 @@ void main() {
     });
   });
 
+  group('an HTML error page', () {
+    setUp(CrashReports.resetForTest);
+    tearDown(CrashReports.resetForTest);
+
+    test('is an outage, not an app crash to report', () async {
+      // An outage often answers with the proxy's HTML page, not JSON.
+      final client = MockClient(
+        (request) async =>
+            http.Response('<html><body>502 Bad Gateway</body></html>', 502),
+      );
+
+      await expectLater(
+        http.runWithClient(
+          () => fetchDiscoveryPage(itemType: ItemType.anime, search: 'x'),
+          () => client,
+        ),
+        throwsA(isA<DiscoveryUnavailable>()),
+      );
+      expect(CrashReports.reports, isEmpty);
+    });
+  });
+
   group('losing the network', () {
     test('is not the same as a service refusing', () {
       // Otherwise a tunnel or a flaky wifi puts every service on the naughty
@@ -145,6 +171,48 @@ void main() {
     test('a body with no relations is empty, not a crash', () {
       expect(kitsuRelationsFrom(null), isEmpty);
       expect(kitsuRelationsFrom({'data': []}), isEmpty);
+    });
+
+    test('a refusal is remembered with its own reason', () async {
+      final client = MockClient((request) async => http.Response('', 503));
+
+      await expectLater(
+        http.runWithClient(
+          () => kitsuSearchMediaId(ItemType.anime, 'x'),
+          () => client,
+        ),
+        throwsA(
+          isA<DiscoveryUnavailable>().having(
+            (e) => e.reason,
+            'reason',
+            'answered HTTP 503',
+          ),
+        ),
+      );
+      // Not wrapped again as a network failure with its short cooldown.
+      final outage = ServiceAvailability.outage(DiscoveryService.kitsu)!;
+      expect(outage.reason, 'answered HTTP 503');
+      expect(
+        outage.retryAfter!.isAfter(
+          DateTime.now().add(const Duration(minutes: 5)),
+        ),
+        true,
+      );
+    });
+
+    test('losing the network does not put it down', () async {
+      final client = MockClient(
+        (request) async => throw const SocketExceptionStub('Network is down'),
+      );
+
+      await expectLater(
+        http.runWithClient(
+          () => kitsuSearchMediaId(ItemType.anime, 'x'),
+          () => client,
+        ),
+        throwsA(isA<DiscoveryUnavailable>()),
+      );
+      expect(ServiceAvailability.isAvailable(DiscoveryService.kitsu), true);
     });
   });
 

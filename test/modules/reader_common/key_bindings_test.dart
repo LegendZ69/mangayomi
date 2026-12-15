@@ -45,6 +45,28 @@ void main() {
     expect(calls, ['next chapter']);
   });
 
+  testWidgets('a key bound to / does what it is bound to', (tester) async {
+    final calls = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ReaderKeyboardHandler(
+          onNextChapter: () => calls.add('next chapter'),
+          onShowShortcuts: () => calls.add('shortcuts'),
+          bindings: {
+            ...defaultKeyBindings,
+            ReaderShortcut.nextChapter: [
+              const KeyCombo(LogicalKeyboardKey.slash),
+            ],
+          },
+        ).wrapWithKeyboardListener(child: const SizedBox.expand()),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f1);
+    expect(calls, ['next chapter', 'shortcuts']);
+  });
+
   test('the lists show the rebound keys', () {
     final bindings = {
       ...defaultKeyBindings,

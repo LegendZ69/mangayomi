@@ -75,9 +75,19 @@ class Response {
 
 async function fetchApi(url, init) {
   const method = init?.method ? init.method.toLowerCase() : "get";
+  let headers = init?.headers;
+  let body = init?.body;
+  // fetch sends URLSearchParams as a form. Serialised as an object, it
+  // reached the client as a map it could not send.
+  if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) {
+    body = body.toString();
+    if (!Object.keys(headers ?? {}).some(k => k.toLowerCase() === "content-type")) {
+      headers = { ...headers, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" };
+    }
+  }
   const result = await sendMessage(
     "http_" + method,
-    JSON.stringify([url, init?.headers, init?.body])
+    JSON.stringify([url, headers, body])
   );
   return new Response(url, result);
 }
@@ -106,7 +116,11 @@ Future<String> _toHttpResponse(Client client, String method, List args) async {
         "application/json",
       )) ??
       false) {
-    request.body = json.encode(body);
+    // A fetch body is already the text to send (plugins JSON.stringify it):
+    // encoding it again sent a JSON string literal instead of the object.
+    // A GET (or a POST without a body) would otherwise go out carrying the
+    // four bytes "null", which CDNs and strict APIs refuse.
+    if (body != null) request.body = body is String ? body : json.encode(body);
     request.headers.addAll(headers);
     http.StreamedResponse response = await client.send(request);
     final res = Response(
@@ -134,25 +148,16 @@ Future<String> _toHttpResponse(Client client, String method, List args) async {
     headers["content-type"] =
         "application/x-www-form-urlencoded; charset=UTF-8";
   }
+  // A map is sent as form fields, which must all be strings: {page: 2} threw
+  // in the client's cast before the request left.
+  final formBody = formData ?? (body is Map ? body.toMapStringString : body);
   final future = switch (method) {
     "HEAD" => client.head(Uri.parse(url), headers: headers),
     "GET" => client.get(Uri.parse(url), headers: headers),
-    "POST" => client.post(
-      Uri.parse(url),
-      headers: headers,
-      body: formData ?? body,
-    ),
-    "PUT" => client.put(
-      Uri.parse(url),
-      headers: headers,
-      body: formData ?? body,
-    ),
-    "DELETE" => client.delete(
-      Uri.parse(url),
-      headers: headers,
-      body: formData ?? body,
-    ),
-    _ => client.patch(Uri.parse(url), headers: headers, body: formData ?? body),
+    "POST" => client.post(Uri.parse(url), headers: headers, body: formBody),
+    "PUT" => client.put(Uri.parse(url), headers: headers, body: formBody),
+    "DELETE" => client.delete(Uri.parse(url), headers: headers, body: formBody),
+    _ => client.patch(Uri.parse(url), headers: headers, body: formBody),
   };
   return jsonEncode((await future).toJson());
 }

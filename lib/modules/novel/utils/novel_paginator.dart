@@ -62,8 +62,12 @@ class NovelPaginationResult {
   }
 
   double progressForSpread(int spreadIndex) {
-    if (pageCount <= 1) return 0.0;
-    return ((spreadIndex * 2) / pageCount).clamp(0.0, 1.0);
+    // The last spread is the end of the chapter, as the last page is in
+    // progressForPage: its first page (2(S-1)/P) stayed under the 0.9 that
+    // marks a chapter read for any chapter under about 20 pages.
+    // spreadForProgress still maps each of these back to its own spread.
+    if (spreadCount <= 1) return 0.0;
+    return (spreadIndex / (spreadCount - 1)).clamp(0.0, 1.0);
   }
 
   int spreadForBlock(int blockIndex) {
@@ -99,6 +103,30 @@ class NovelPaginationResult {
     return page.clamp(0, math.max(0, pageCount - 1));
   }
 }
+
+/// The tags that run inside a paragraph. Any other tag the paginator has no
+/// rule for is a block, unwrapped like a div.
+final _inlineTags =
+    ('a abbr acronym b bdi bdo big cite code data del dfn em font i ins kbd '
+            'label mark nobr q rb rp rt rtc ruby s samp small span strike '
+            'strong sub sup time tt u var wbr')
+        .split(' ')
+        .toSet();
+
+/// Blocks that make an inline tag around them a wrapper to unwrap.
+const _blockSelector =
+    'p, div, section, article, main, aside, header, footer, nav, figure, '
+    'center, blockquote, table, pre, ul, ol, li, dl, hr, '
+    'h1, h2, h3, h4, h5, h6';
+
+/// Tags flutter_html draws nothing of (or only a fallback): kept whole like
+/// inline tags, since unwrapped, their text (a stylesheet, a noscript notice,
+/// a video's fallback line) would show as paragraphs.
+final _opaqueTags = 'style noscript template svg math audio video object canvas'
+    .split(' ')
+    .toSet();
+
+final _spaceRun = RegExp(r'[ \t\r\f]+');
 
 /// Paginates HTML novel content into discrete pages sized to fit viewport dimensions.
 class NovelPaginator {
@@ -156,13 +184,39 @@ class NovelPaginator {
             .map((n) => n.text ?? '')
             .join()
             .trim();
-        if (combinedText.isNotEmpty) {
+        // A picture in an inline tag (<a><img></a>) is a paragraph of its own,
+        // now that the wrappers around it are unwrapped.
+        final hasImage = currentParagraphNodes.any(
+          (n) =>
+              n is dom.Element &&
+              (n.localName == 'img' || n.querySelector('img') != null),
+        );
+        if (combinedText.isNotEmpty || hasImage) {
+          // Text keeps the spaces between its words and the inline tags
+          // beside them; only the paragraph's own ends are trimmed.
+          final parts = [...currentParagraphNodes];
+          while (parts.isNotEmpty && parts.first is dom.Text) {
+            final t = parts.first.text!.trimLeft();
+            if (t.isNotEmpty) {
+              parts.first = dom.Text(t);
+              break;
+            }
+            parts.removeAt(0);
+          }
+          while (parts.isNotEmpty && parts.last is dom.Text) {
+            final t = parts.last.text!.trimRight();
+            if (t.isNotEmpty) {
+              parts.last = dom.Text(t);
+              break;
+            }
+            parts.removeLast();
+          }
           final p = dom.Element.tag('p');
           if (element.attributes.containsKey('data-tts-index')) {
             p.attributes['data-tts-index'] =
                 element.attributes['data-tts-index']!;
           }
-          for (final n in currentParagraphNodes) {
+          for (final n in parts) {
             p.append(n.clone(true));
           }
           blockElements.add(p);
@@ -184,6 +238,7 @@ class NovelPaginator {
               tag == 'hr' ||
               tag == 'blockquote' ||
               tag == 'table' ||
+              tag == 'pre' ||
               tag == 'img' ||
               tag == 'ul' ||
               tag == 'ol' ||
@@ -202,27 +257,32 @@ class NovelPaginator {
             } else {
               blockElements.add(node);
             }
+          } else if (!_opaqueTags.contains(tag) &&
+              (!_inlineTags.contains(tag) ||
+                  node.querySelector(_blockSelector) != null)) {
+            // Any other block (an EPUB chapter's <section> or <article>,
+            // <figure>, <center>), or an inline tag wrapped around
+            // paragraphs, is unwrapped like a div. Taken as inline, the whole
+            // chapter became one block: one clipped page when it held an
+            // image, its formatting flattened by splitLargeElement otherwise.
+            flushParagraph();
+            processContainer(node);
           } else {
             // Inline formatting tags (span, b, i, em, strong, a, etc.)
             currentParagraphNodes.add(node);
           }
         } else if (node is dom.Text) {
-          final text = node.text;
-          if (text.contains('\n')) {
-            final lines = text.split('\n');
-            for (int j = 0; j < lines.length; j++) {
-              final line = lines[j].trim();
-              if (line.isNotEmpty) {
-                currentParagraphNodes.add(dom.Text(line));
-              }
-              if (j < lines.length - 1) {
-                flushParagraph();
-              }
+          // Runs of spaces fold into one but stay: the space between a word
+          // and the <i> or <a> beside it is the only one there is.
+          // flushParagraph trims the ends of the paragraph.
+          final lines = node.text.split('\n');
+          for (int j = 0; j < lines.length; j++) {
+            final line = lines[j].replaceAll(_spaceRun, ' ');
+            if (line.isNotEmpty) {
+              currentParagraphNodes.add(dom.Text(line));
             }
-          } else {
-            final trimmed = text.trim();
-            if (trimmed.isNotEmpty) {
-              currentParagraphNodes.add(dom.Text(trimmed));
+            if (j < lines.length - 1) {
+              flushParagraph();
             }
           }
         }
@@ -302,8 +362,18 @@ class NovelPaginator {
 
     double estimateElementHeight(dom.Element el) {
       final tagName = el.localName?.toLowerCase() ?? '';
-      if (tagName == 'img' || el.querySelector('img') != null) {
-        return 220.0 + paragraphMargin;
+      final imageCount =
+          (tagName == 'img' ? 1 : 0) + el.querySelectorAll('img').length;
+      if (imageCount > 0) {
+        // Each picture takes its 220 and the text beside it its own lines,
+        // up to a page: splitLargeElement keeps text only, so a block with a
+        // picture is never handed to it.
+        final text = el.text.trim();
+        final textH = text.isEmpty ? 0.0 : measureText(text);
+        return math.min(
+          maxContentHeight,
+          220.0 * imageCount + textH + paragraphMargin,
+        );
       }
       if (tagName == 'table' || el.querySelector('table') != null) {
         return 180.0 + paragraphMargin;

@@ -54,6 +54,23 @@ void main() {
     expect(rules.allows(_manga(), []), isTrue);
   });
 
+  test('only the read-state rules need the chapters loaded', () {
+    // A large library's chapters are not loaded for a category or status
+    // rule, which never looks at them.
+    expect(
+      const LibraryUpdateRules(
+        skippedCategoryIds: {2},
+        skipCompleted: true,
+      ).readsChapters,
+      isFalse,
+    );
+    expect(const LibraryUpdateRules(skipUnread: true).readsChapters, isTrue);
+    expect(
+      const LibraryUpdateRules(skipNotStarted: true).readsChapters,
+      isTrue,
+    );
+  });
+
   group('downloadsNewChaptersOf', () {
     test('every category when none is included', () {
       expect(

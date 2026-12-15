@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/widgets/in_library_badge.dart';
 import 'package:shiori/shiori.dart';
@@ -10,15 +11,38 @@ import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/modules/manga/detail/manga_detail_main.dart';
+import 'package:mangayomi/modules/library/utils/library_membership.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:mangayomi/utils/cached_network.dart';
 import 'package:mangayomi/router/router.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/constant.dart';
 import 'package:mangayomi/utils/headers.dart';
+import 'package:mangayomi/utils/haptics.dart';
 import 'package:mangayomi/modules/widgets/bottom_text_widget.dart';
 import 'package:mangayomi/modules/widgets/cover_view_widget.dart';
+
+/// Chooses the cover URL to show for a browse result, preferring the fresh
+/// loopback proxy URL from the live extension server over an older stored one.
+String _browseCoverUrl(Manga? libraryManga, MManga? getMangaDetail) {
+  final trackerCover = libraryManga?.customCoverFromTracker;
+  if (trackerCover != null && trackerCover.isNotEmpty) return trackerCover;
+  final freshUrl = getMangaDetail?.imageUrl;
+  final storedUrl = libraryManga?.imageUrl;
+  if (storedUrl != null && storedUrl.isNotEmpty) {
+    final storedUri = Uri.tryParse(storedUrl);
+    if (storedUri != null &&
+        isLoopbackProxyUrl(storedUri) &&
+        freshUrl != null &&
+        freshUrl.isNotEmpty) {
+      return freshUrl;
+    }
+    return storedUrl;
+  }
+  return freshUrl ?? '';
+}
 
 class MangaImageCardWidget extends ConsumerWidget {
   final Source source;
@@ -53,13 +77,7 @@ class MangaImageCardWidget extends ConsumerWidget {
           ? MemoryImage(libraryManga!.customCoverImage as Uint8List)
                 as ImageProvider
           : coverProvider(
-              toImgUrl(
-                hasData
-                    ? libraryManga!.customCoverFromTracker ??
-                          libraryManga!.imageUrl ??
-                          ""
-                    : getMangaDetail!.imageUrl ?? "",
-              ),
+              toImgUrl(_browseCoverUrl(libraryManga, getMangaDetail)),
               headers: ref.watch(
                 headersProvider(
                   source: source.name!,
@@ -126,13 +144,7 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
         ? MemoryImage(libraryManga!.customCoverImage as Uint8List)
               as ImageProvider
         : coverProvider(
-            toImgUrl(
-              hasData
-                  ? libraryManga!.customCoverFromTracker ??
-                        libraryManga!.imageUrl ??
-                        ""
-                  : getMangaDetail!.imageUrl ?? "",
-            ),
+            toImgUrl(_browseCoverUrl(libraryManga, getMangaDetail)),
             headers: ref.watch(
               headersProvider(
                 source: source.name!,
@@ -194,6 +206,10 @@ class MangaImageCardListTileWidget extends ConsumerWidget {
                         width: 40,
                         fit: BoxFit.cover,
                         image: image,
+                        errorBuilder: (_, _, _) => const SizedBox(
+                          height: 55,
+                          width: 40,
+                        ),
                       ),
                     ),
                     Container(
@@ -338,7 +354,13 @@ Future<void> pushToMangaReaderDetail({
       }
     }
   } else {
+    // A long press or a right click on a catalogue cover: said in a toast
+    // with Undo, since it also takes a series out that is already in.
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      // InkWell buzzes for a long press on Android only.
+      selectionHaptic();
+    }
     final getManga = await mangaRepository.findByIdAsync(mangaId);
-    await mangaRepository.save(getManga!..favorite = !getManga.favorite!);
+    await setInLibraryWithUndo(getManga!, inLibrary: !getManga.favorite!);
   }
 }

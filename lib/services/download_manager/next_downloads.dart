@@ -9,13 +9,7 @@ List<Chapter> selectNextDownloads(
   required Iterable<Download> downloads,
 }) {
   if (count <= 0) return [];
-  final unavailable = downloads
-      .where(
-        (download) =>
-            download.isDownload == true || download.isStartDownload == true,
-      )
-      .map((download) => download.id)
-      .toSet();
+  final unavailable = _unavailableIds(downloads);
   return chapters
       .where(
         (chapter) =>
@@ -23,6 +17,32 @@ List<Chapter> selectNextDownloads(
       )
       .take(count)
       .toList();
+}
+
+/// The ids of the chapters already downloaded or queued.
+Set<int?> _unavailableIds(Iterable<Download> downloads) => downloads
+    .where(
+      (download) =>
+          download.isDownload == true || download.isStartDownload == true,
+    )
+    .map((download) => download.id)
+    .toSet();
+
+/// Every unread chapter of each series in [seriesChapters] (each list in
+/// reading order) that is neither downloaded nor queued, series after
+/// series. What the library's selection bar queues; the downloads are looked
+/// up once for the whole selection rather than once per series.
+List<Chapter> selectUnreadDownloads(
+  Iterable<List<Chapter>> seriesChapters, {
+  required Iterable<Download> downloads,
+}) {
+  final unavailable = _unavailableIds(downloads);
+  return [
+    for (final chapters in seriesChapters)
+      for (final chapter in chapters)
+        if (chapter.isRead != true && !unavailable.contains(chapter.id))
+          chapter,
+  ];
 }
 
 /// The chapters to download ahead while [current] is read: the next [count]

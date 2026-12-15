@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_qjs/quickjs/ffi.dart';
 import 'package:mangayomi/services/external_browser.dart';
 import 'package:http_interceptor/http_interceptor.dart';
@@ -33,6 +34,72 @@ String simklMediaType(bool isManga) => isManga ? "movies" : "anime";
 /// The same choice where Simkl uses the singular: a search path and a public
 /// URL.
 String simklSearchType(bool isManga) => isManga ? "tv" : "anime";
+
+/// Whether [trackingUrl] is a movie's. A search writes `simkl.com/movie/<id>`
+/// and the tracker library's shelves `simkl.com/movies/<id>`: reading only
+/// the first sent a movie added from a shelf as a show.
+bool simklIsMovie(String? trackingUrl) {
+  final segment = trackingUrl
+      ?.replaceAll("https://simkl.com/", "")
+      .split("/")[0];
+  return segment == "movie" || segment == "movies";
+}
+
+/// What an update of [track] posts, in order: each path and its body.
+///
+/// The status goes to `/sync/add-to-list`, the only call that takes one: an
+/// entry already on Simkl (libraryId 1) went to `/sync/history` alone, which
+/// records what was watched, so moving it to on hold or dropped never
+/// reached Simkl and a movie was marked watched whatever its status. The
+/// history still gets a show's watched episodes, first, so the list status
+/// has the last word; with none it is skipped, as a show without episodes
+/// is recorded as watched in full.
+@visibleForTesting
+List<(String, Map<String, dynamic>)> simklUpdateRequests(Track track) {
+  final ids = {'simkl': track.mediaId};
+  if (simklIsMovie(track.trackingUrl)) {
+    return [
+      (
+        '/sync/add-to-list',
+        {
+          'movies': [
+            {'to': _trackToSimklStatus(track), 'ids': ids},
+          ],
+        },
+      ),
+    ];
+  }
+  final episodes = [
+    for (int i = 1; i <= (track.lastChapterRead ?? 1); i++) {'number': i},
+  ];
+  return [
+    if (track.libraryId == 1 && episodes.isNotEmpty)
+      (
+        '/sync/history',
+        {
+          'shows': [
+            {'ids': ids, 'episodes': episodes},
+          ],
+        },
+      ),
+    (
+      '/sync/add-to-list',
+      {
+        'shows': [
+          {'to': _trackToSimklStatus(track), 'ids': ids, 'episodes': episodes},
+        ],
+      },
+    ),
+  ];
+}
+
+String _trackToSimklStatus(Track track) => switch (track.status) {
+  TrackStatus.completed => "completed",
+  TrackStatus.watching => "watching",
+  TrackStatus.onHold => "hold",
+  TrackStatus.dropped => "dropped",
+  _ => "plantowatch",
+};
 
 @riverpod
 class Simkl extends _$Simkl implements BaseTracker {
@@ -278,46 +345,18 @@ class Simkl extends _$Simkl implements BaseTracker {
   @override
   Future<Track> update(Track track, bool isManga) async {
     final accessToken = await _getAccessToken();
-    final existRemote = track.libraryId == 1;
-    final isMovie =
-        track.trackingUrl?.replaceAll("https://simkl.com/", "").split("/")[0] ==
-        "movie";
-    final url =
-        Uri.parse(
-          existRemote
-              ? "$_baseApiUrl/sync/history"
-              : "$_baseApiUrl/sync/add-to-list",
-        ).replace(
-          queryParameters: {
-            'extended': 'full',
-            'clientId': _clientId,
-            'limit': '15',
-          },
-        );
-    final body = isMovie
-        ? {
-            'movies': [
-              {
-                if (!existRemote) 'to': _trackToSimklStatus(track),
-                if (existRemote) 'status': _trackToSimklStatus(track),
-                'ids': {'simkl': track.mediaId},
-              },
-            ],
-          }
-        : {
-            'shows': [
-              {
-                if (!existRemote) 'to': _trackToSimklStatus(track),
-                if (existRemote) 'status': _trackToSimklStatus(track),
-                'ids': {'simkl': track.mediaId},
-                'episodes': [
-                  for (int i = 1; i <= (track.lastChapterRead ?? 1); i++)
-                    {'number': i},
-                ],
-              },
-            ],
-          };
-    final result = await _makePostRequest(url, accessToken, body);
+    final isMovie = simklIsMovie(track.trackingUrl);
+    late Response result;
+    for (final (path, body) in simklUpdateRequests(track)) {
+      final url = Uri.parse("$_baseApiUrl$path").replace(
+        queryParameters: {
+          'extended': 'full',
+          'clientId': _clientId,
+          'limit': '15',
+        },
+      );
+      result = await _makePostRequest(url, accessToken, body);
+    }
     if (result.statusCode >= 200 && result.statusCode < 300) {
       track.libraryId = 1;
     }
@@ -342,14 +381,6 @@ class Simkl extends _$Simkl implements BaseTracker {
     }
     return track;
   }
-
-  String _trackToSimklStatus(Track track) => switch (track.status) {
-    TrackStatus.completed => "completed",
-    TrackStatus.watching => "watching",
-    TrackStatus.onHold => "hold",
-    TrackStatus.dropped => "dropped",
-    _ => "plantowatch",
-  };
 
   TrackStatus _trackFromSimklStatus(String status) => switch (status) {
     "completed" => TrackStatus.completed,

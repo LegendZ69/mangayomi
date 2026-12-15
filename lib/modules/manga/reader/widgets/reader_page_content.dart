@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +17,7 @@ import 'package:mangayomi/modules/manga/reader/widgets/double_page_view.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/image_actions_dialog.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/transition_view_paged.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:mangayomi/modules/more/settings/reader/reader_screen.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:photo_view/photo_view.dart';
@@ -40,8 +43,9 @@ class ReaderPageContent extends ConsumerWidget {
   final int initialScrollIndex;
 
   /// The page currently shown by the paged PageView, for the single-page
-  /// branch's `isVisible` check.
-  final int currentPageViewIndex;
+  /// branch's `isVisible` check. Listened to: a swipe does not rebuild this
+  /// widget, and the page swiped to was built while the last one showed.
+  final ValueListenable<int?> currentPageViewIndex;
 
   /// Total pages as seen by the page-view controller (halved in double-page
   /// mode) - depends on state (double-page toggle, singleFirst setting) that
@@ -78,6 +82,11 @@ class ReaderPageContent extends ConsumerWidget {
   onDoublePageControllerChanged;
   final Future<void> Function(int index) onPageChanged;
 
+  /// The mouse wheel over a page of the paged modes. Taken under the page
+  /// view, which would otherwise scroll with it too: that stops the page
+  /// turn halfway and snaps back to the page.
+  final void Function(PointerSignalEvent event)? onPointerSignal;
+
   const ReaderPageContent({
     super.key,
     required this.pages,
@@ -104,6 +113,7 @@ class ReaderPageContent extends ConsumerWidget {
     required this.onDoublePageZoomChanged,
     required this.onDoublePageControllerChanged,
     required this.onPageChanged,
+    this.onPointerSignal,
   });
 
   @override
@@ -147,7 +157,11 @@ class ReaderPageContent extends ConsumerWidget {
           webtoonDoubleTapZoomEnabledStateProvider,
         ),
         onImageLoaded: (index, width, height) {
-          if (ref.read(splitWidePagesStateProvider) && width > height * 1.2) {
+          // A half is decoded from the whole image here, not the cropped
+          // one this size is of: as for tall pages below.
+          if (ref.read(splitWidePagesStateProvider) &&
+              !ref.read(cropBordersStateProvider) &&
+              width > height * 1.2) {
             onWidePage(index, width, height);
           } else if (!isHorizontalContinuous &&
               pageMode != PageMode.doublePage &&
@@ -182,7 +196,7 @@ class ReaderPageContent extends ConsumerWidget {
               physics: isCurrentPageZoomed
                   ? const NeverScrollableScrollPhysics()
                   : const ClampingScrollPhysics(),
-              itemBuilder: (context, index) {
+              itemBuilder: _takingWheel((context, index) {
                 final singleFirst = ref.watch(
                   doublePageSingleFirstPageStateProvider,
                 );
@@ -229,7 +243,7 @@ class ReaderPageContent extends ConsumerWidget {
                     );
                   },
                 );
-              },
+              }),
               itemCount: pageViewPageCount,
               onPageChanged: onPageChanged,
             )
@@ -240,26 +254,47 @@ class ReaderPageContent extends ConsumerWidget {
               physics: isCurrentPageZoomed
                   ? const NeverScrollableScrollPhysics()
                   : const ClampingScrollPhysics(),
-              itemBuilder: (BuildContext context, int index) {
+              itemBuilder: _takingWheel((BuildContext context, int index) {
                 final page = pages[index];
-                return ReaderPagedItem(
+                return ValueListenableBuilder<int?>(
                   key: ValueKey('paged-${page.widgetKey(index)}'),
-                  index: index,
-                  page: page,
-                  chapter: chapter,
-                  pageController: extendedController,
-                  controller: pageControllerFor(index),
-                  isVisible: index == currentPageViewIndex,
-                  backgroundColor: backgroundColor,
-                  onFailedToLoadImage: onFailedToLoadImage,
-                  onWidePage: onWidePage,
-                  onWideSinglePageLoaded: onWideSinglePageLoaded,
+                  valueListenable: currentPageViewIndex,
+                  builder: (context, current, _) => ReaderPagedItem(
+                    index: index,
+                    page: page,
+                    chapter: chapter,
+                    pageController: extendedController,
+                    controller: pageControllerFor(index),
+                    isVisible: index == current,
+                    backgroundColor: backgroundColor,
+                    onFailedToLoadImage: onFailedToLoadImage,
+                    onWidePage: onWidePage,
+                    onWideSinglePageLoaded: onWideSinglePageLoaded,
+                  ),
                 );
-              },
+              }),
               itemCount: pages.length,
               onPageChanged: onPageChanged,
             ),
     );
+  }
+
+  /// [builder]'s pages, the wheel over them going to [onPointerSignal] alone.
+  IndexedWidgetBuilder _takingWheel(IndexedWidgetBuilder builder) {
+    final onWheel = onPointerSignal;
+    if (onWheel == null) return builder;
+    return (context, index) {
+      final page = builder(context, index);
+      return Listener(
+        key: page.key,
+        behavior: HitTestBehavior.translucent,
+        onPointerSignal: (event) => GestureBinding
+            .instance
+            .pointerSignalResolver
+            .register(event, onWheel),
+        child: page,
+      );
+    };
   }
 }
 
@@ -335,6 +370,7 @@ class ReaderPagedItem extends ConsumerWidget {
                 context.shiori.color.ink0,
             height: context.height(0.8),
             child: ReaderPageError(
+              failure: ImageLoadFailures.of(page.pageUrl?.url.trim()),
               onRetry: () {
                 state.reLoadImage();
                 onFailedToLoadImage(index, false);

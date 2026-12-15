@@ -1,7 +1,14 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/koharu/koharu_actions.dart';
+import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
 import 'package:mangayomi/modules/reader_common/key_bindings.dart';
+import 'package:mangayomi/services/koharu/koharu_matcher.dart';
+import 'package:mangayomi/services/koharu/koharu_models.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:mangayomi/services/download_manager/delete_after_reading.dart';
 import 'package:mangayomi/modules/manga/reader/utils/download_ahead.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
@@ -25,9 +32,11 @@ import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/manga/reader/mixins/reader_double_page_mixin.dart';
 import 'package:mangayomi/modules/reader_common/mixins/reader_gestures.dart';
 import 'package:mangayomi/modules/manga/reader/mixins/reader_input_and_mode_mixin.dart';
+import 'package:mangayomi/modules/manga/reader/mixins/reader_continuous_restore.dart';
 import 'package:mangayomi/modules/manga/reader/services/page_navigation_service.dart';
 import 'package:mangayomi/modules/manga/reader/mixins/reader_memory_management.dart';
 import 'package:mangayomi/modules/manga/reader/mixins/reader_prefetch_mixin.dart';
+import 'package:mangayomi/modules/manga/reader/mixins/reader_session_saving.dart';
 import 'package:mangayomi/modules/manga/reader/mixins/reader_zoom_control.dart';
 import 'package:mangayomi/modules/reader_common/widgets/reader_app_bar.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/reader_auto_scroll_sheet.dart';
@@ -37,6 +46,7 @@ import 'package:mangayomi/modules/manga/reader/widgets/reader_page_content.dart'
 import 'package:mangayomi/modules/manga/reader/widgets/reader_settings_modal.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/reader_slider_preview_overlay.dart';
 import 'package:mangayomi/modules/reader_common/widgets/auto_scroll_button.dart';
+import 'package:mangayomi/modules/reader_common/widgets/idle_pointer.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/page_indicator.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
@@ -195,13 +205,17 @@ class _MangaChapterPageGalleryState
     with
         TickerProviderStateMixin,
         WidgetsBindingObserver,
+        ReaderSessionSaving,
         ReaderMemoryManagement,
         ReaderDoublePageMixin,
         ReaderPrefetchMixin,
         ReaderZoomControl,
         PageNavigationMixin,
         ReaderInputAndModeMixin,
-        ReaderAutoScroll {
+        ReaderAutoScroll,
+        ReaderContinuousRestore {
+  @override
+  ListController get restoreListController => _listController;
   @override
   ValueNotifier<bool> get autoScrollEnabled => _autoScroll;
   @override
@@ -268,7 +282,11 @@ class _MangaChapterPageGalleryState
     readerControllerProvider(chapter: chapter).notifier,
   );
 
-  final Stopwatch _readingStopwatch = Stopwatch();
+  @override
+  void saveShownPage() =>
+      _saveCurrentPage(pageViewToActualIndexSync(_currentIndex ?? 0));
+  @override
+  HistoryWriter get saveHistory => _readerController.setHistoryUpdate;
   int? _discordReaderSession;
 
   // Fullscreen is kept when navigating between chapters via pushReplacement:
@@ -276,16 +294,25 @@ class _MangaChapterPageGalleryState
   // would clobber the new reader's fullscreen state. See
   // [ReaderChapterNavigation].
 
+  /// The reader holding the wakelock, the volume keys, the orientation and
+  /// the brightness: the last one opened. For the same reason, a reader
+  /// replaced by another chapter gives them back only if it still holds
+  /// them, the new chapter not being open yet. None holds them once the
+  /// holder is gone: a reader left under it may have taken them back on an
+  /// app resume, and gives them back too.
+  static State? _screenHolder;
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    VolumeKeys.disable();
-    releaseReaderOrientation();
-    applyReaderScreenBrightness(-1);
-    _readingStopwatch.stop();
-    _readerController.setHistoryUpdate(
-      elapsedSeconds: _readingStopwatch.elapsed.inSeconds,
-    );
+    final holdsScreen = _screenHolder == null || identical(_screenHolder, this);
+    if (holdsScreen) {
+      _screenHolder = null;
+      VolumeKeys.disable();
+      releaseReaderOrientation();
+      applyReaderScreenBrightness(-1);
+    }
+    readingStopwatch.stop();
     _rebuildDetail.close();
 
     disposePrefetchMixin();
@@ -318,15 +345,21 @@ class _MangaChapterPageGalleryState
     if (discordReaderSession != null) {
       unawaited(discordRpc?.endReaderSession(discordReaderSession));
     }
-    _saveCurrentPage(pageViewToActualIndexSync(_currentIndex ?? 0));
-    // After the save above, which may be what marks this chapter read.
-    unawaited(PendingDownloadDeletions.flush());
+    // Replaced by the next chapter's reader, which wrote its own history.
+    unawaited(saveSession(moveToChapter: holdsScreen));
+    // After the save above, which may be what marks this chapter read, and
+    // once the decoder has let go of the page files it kept open.
+    unawaited(
+      ssiv.ffiImageDecoder.releaseAll().then(
+        (_) => PendingDownloadDeletions.flush(),
+      ),
+    );
     // Releases this reader's own decoded pages. The budget itself is shared
     // with the reader replacing this one on a chapter switch, so clearing it
     // here would throw away images the new reader just decoded.
     disposePreloadManager();
     _readerController.keepAliveLink?.close();
-    WakelockPlus.disable();
+    if (holdsScreen) WakelockPlus.disable();
     super.dispose();
   }
 
@@ -339,9 +372,11 @@ class _MangaChapterPageGalleryState
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final keepOn = ref.read(keepScreenOnReaderStateProvider);
-    if (state == AppLifecycleState.paused ||
+    // Hidden too: a minimised window, which on desktop never gets paused.
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      _readingStopwatch.stop();
+      readingStopwatch.stop();
       if (keepOn) {
         WakelockPlus.disable();
       }
@@ -351,7 +386,7 @@ class _MangaChapterPageGalleryState
       VolumeKeys.disable();
       applyReaderScreenBrightness(-1);
     } else if (state == AppLifecycleState.resumed) {
-      _readingStopwatch.start();
+      readingStopwatch.start();
       if (keepOn) {
         WakelockPlus.enable();
       }
@@ -450,8 +485,6 @@ class _MangaChapterPageGalleryState
   late final ListController _listController = ListController();
   late final ScrollController _continuousScrollController = ScrollController();
   bool _readProgressScheduled = false;
-  bool _initialContinuousJumpPending = false;
-  int? _initialContinuousTargetIndex;
 
   void _scheduleReadProgressListener() {
     if (_readProgressScheduled) return;
@@ -469,7 +502,8 @@ class _MangaChapterPageGalleryState
   @override
   void initState() {
     super.initState();
-    _readingStopwatch.start();
+    _screenHolder = this;
+    readingStopwatch.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // The reading mode's name for a moment, then gone.
@@ -483,11 +517,14 @@ class _MangaChapterPageGalleryState
       );
       downloadAhead(ref, chapter);
     });
+    // Before anything reads _currentIndex: in double page mode it is the
+    // spread of the saved page, which takes the pages to work out.
+    initializePreloadManager(_chapterUrlModel, onPagesUpdated: () {});
 
     final saved = _savedPageIndex;
     if (saved > 0 && _cachedReaderMode.isContinuous) {
-      _initialContinuousJumpPending = true;
-      _initialContinuousTargetIndex = _currentIndex;
+      initialContinuousJumpPending = true;
+      initialContinuousTargetIndex = _currentIndex;
     }
 
     _continuousScrollController.addListener(_scheduleReadProgressListener);
@@ -556,14 +593,18 @@ class _MangaChapterPageGalleryState
   void _goToChapter(bool next) {
     if (next && !_readerController.hasNextChapter) return;
     if (!next && !_readerController.hasPreviousChapter) return;
+    _replaceWith(
+      next
+          ? _readerController.getNextChapter()
+          : _readerController.getPrevChapter(),
+    );
+  }
+
+  /// Replaces this reader with one on [chapter], keeping fullscreen.
+  void _replaceWith(Chapter chapter) {
     ReaderChapterNavigation.markNavigatingToChapter();
     try {
-      pushReplacementMangaReaderView(
-        context: context,
-        chapter: next
-            ? _readerController.getNextChapter()
-            : _readerController.getPrevChapter(),
-      );
+      pushReplacementMangaReaderView(context: context, chapter: chapter);
     } catch (_) {
       // If the replacement fails, dispose() never runs to reset this flag, so reset it here instead.
       ReaderChapterNavigation.reset();
@@ -694,6 +735,7 @@ class _MangaChapterPageGalleryState
           } else if (notification is ScrollEndNotification) {
             isUserDragging = false;
           }
+          onContinuousRestoreScroll(notification);
           if (notification is ScrollUpdateNotification) {
             final delta = notification.scrollDelta ?? 0.0;
             if (delta.abs() > scrollHideThreshold && _isView) {
@@ -708,81 +750,78 @@ class _MangaChapterPageGalleryState
             bottom: false,
             child: Stack(
               children: [
-                Listener(
+                ReaderPageContent(
+                  pages: pages,
+                  chapter: widget.chapter,
+                  readerMode: readerMode,
+                  pageMode: currentEffectivePageMode,
+                  backgroundColor: backgroundColor,
+                  pagePreloadAmount: pagePreloadAmount,
+                  initialScrollIndex: _currentIndex!,
+                  currentPageViewIndex: _currentPageViewIndex,
+                  pageViewPageCount: pageViewPageCount,
+                  isReverseHorizontal: _isReverseHorizontal,
+                  isCurrentPageZoomed: isCurrentPageZoomed,
+                  listController: _listController,
+                  continuousScrollController: _continuousScrollController,
+                  extendedController: _extendedController,
+                  scrollDirection: _scrollDirection,
+                  pageControllerFor: (index) => pageControllers.putIfAbsent(
+                    index,
+                    () =>
+                        ssiv.SubsamplingScaleImageViewController()
+                          ..addListener(() => updateZoomStateForIndex(index)),
+                  ),
+                  onFailedToLoadImage: _onFailedToLoadImage,
+                  onWidePage: splitWidePage,
+                  onTallPage: splitTallPage,
+                  onPageImageLoaded: onContinuousPageImageLoaded,
+                  onWideSinglePageLoaded: (index) {
+                    Future.delayed(const Duration(milliseconds: 300), () {
+                      if (!mounted) return;
+                      final currentActual = getCurrentPagesActualIndex();
+                      final targetIndex = isDoublePageActive
+                          ? actualToPageViewIndex(currentActual)
+                          : currentActual;
+                      setState(() {
+                        if (_currentIndex != targetIndex) {
+                          _currentIndex = targetIndex;
+                          _currentPageViewIndex.value = targetIndex;
+                          if (_extendedController.hasClients) {
+                            _extendedController.jumpToPage(targetIndex);
+                          }
+                        }
+                      });
+                    });
+                  },
+                  onDoublePageZoomChanged: (index, zoomed) {
+                    if (index == _currentIndex) {
+                      if (mounted && isCurrentPageZoomed != zoomed) {
+                        setState(() {
+                          isCurrentPageZoomed = zoomed;
+                        });
+                      }
+                    }
+                  },
+                  onDoublePageControllerChanged: (index, controller, attached) {
+                    if (attached) {
+                      doublePageControllers[index] = controller;
+                    } else if (identical(
+                      doublePageControllers[index],
+                      controller,
+                    )) {
+                      // A spread rebuilt under a new key registers its
+                      // controller before the old one is disposed; only
+                      // drop the entry if it is still the disposed one's.
+                      doublePageControllers.remove(index);
+                    }
+                  },
+                  onPageChanged: _onPageChanged,
                   // A wheel turns the page in the paged modes, on desktop;
                   // the continuous ones scroll with it already.
                   onPointerSignal: isDesktop && !readerMode.isContinuous
                       ? onPointerSignal
                       : null,
-                  child: ReaderPageContent(
-                    pages: pages,
-                    chapter: widget.chapter,
-                    readerMode: readerMode,
-                    pageMode: currentEffectivePageMode,
-                    backgroundColor: backgroundColor,
-                    pagePreloadAmount: pagePreloadAmount,
-                    initialScrollIndex: _currentIndex!,
-                    currentPageViewIndex: _currentIndex!,
-                    pageViewPageCount: pageViewPageCount,
-                    isReverseHorizontal: _isReverseHorizontal,
-                    isCurrentPageZoomed: isCurrentPageZoomed,
-                    listController: _listController,
-                    continuousScrollController: _continuousScrollController,
-                    extendedController: _extendedController,
-                    scrollDirection: _scrollDirection,
-                    pageControllerFor: (index) => pageControllers.putIfAbsent(
-                      index,
-                      () =>
-                          ssiv.SubsamplingScaleImageViewController()
-                            ..addListener(() => updateZoomStateForIndex(index)),
-                    ),
-                    onFailedToLoadImage: _onFailedToLoadImage,
-                    onWidePage: splitWidePage,
-                    onTallPage: splitTallPage,
-                    onPageImageLoaded: _onContinuousPageImageLoaded,
-                    onWideSinglePageLoaded: (index) {
-                      Future.delayed(const Duration(milliseconds: 300), () {
-                        if (!mounted) return;
-                        final currentActual = getCurrentPagesActualIndex();
-                        final targetIndex = isDoublePageActive
-                            ? actualToPageViewIndex(currentActual)
-                            : currentActual;
-                        setState(() {
-                          if (_currentIndex != targetIndex) {
-                            _currentIndex = targetIndex;
-                            _currentPageViewIndex.value = targetIndex;
-                            if (_extendedController.hasClients) {
-                              _extendedController.jumpToPage(targetIndex);
-                            }
-                          }
-                        });
-                      });
-                    },
-                    onDoublePageZoomChanged: (index, zoomed) {
-                      if (index == _currentIndex) {
-                        if (mounted && isCurrentPageZoomed != zoomed) {
-                          setState(() {
-                            isCurrentPageZoomed = zoomed;
-                          });
-                        }
-                      }
-                    },
-                    onDoublePageControllerChanged:
-                        (index, controller, attached) {
-                          if (attached) {
-                            doublePageControllers[index] = controller;
-                          } else if (identical(
-                            doublePageControllers[index],
-                            controller,
-                          )) {
-                            // A spread rebuilt under a new key registers its
-                            // controller before the old one is disposed; only
-                            // drop the entry if it is still the disposed one's.
-                            doublePageControllers.remove(index);
-                          }
-                        },
-                    onPageChanged: _onPageChanged,
-                  ),
                 ),
                 ValueListenableBuilder<bool>(
                   valueListenable: _hasCurrentPageImageError,
@@ -838,6 +877,9 @@ class _MangaChapterPageGalleryState
                       ),
                     ),
                 ],
+                // Over the page, under the bars: a still pointer hides.
+                if (isDesktop)
+                  Positioned.fill(child: IdlePointer(active: !_isView)),
                 ReaderAppBar(
                   chapter: chapter,
                   mangaName: _readerController.getMangaName(),
@@ -857,6 +899,9 @@ class _MangaChapterPageGalleryState
                   backgroundColor: _backgroundColor,
                   // In the bottom panel, within reach.
                   showChapterList: false,
+                  extraAction: isDesktop
+                      ? _buildKoharuReaderAction(context, chapter, pages)
+                      : null,
                   onBackPressed: () => Navigator.pop(context),
                   onBookmarkPressed: () {
                     _readerController.setChapterBookmarked();
@@ -874,12 +919,16 @@ class _MangaChapterPageGalleryState
                         }
                       : null,
                   onRefreshPressed:
-                      (chapter.manga.value!.isLocalArchive ?? false) == false
+                      ((chapter.manga.value!.isLocalArchive ?? false) ==
+                              false ||
+                          chapter.manga.value!.source == 'koharu')
                       ? () async {
                           // Drop the cached page list first: rebuilding the
                           // reader reads it, and a list left in place would be
                           // reused as-is.
-                          await ChapterCache().remove(chapter);
+                          if (chapter.manga.value!.source != 'koharu') {
+                            await ChapterCache().remove(chapter);
+                          }
                           ref.invalidate(
                             getChapterPagesProvider(chapter: chapter),
                           );
@@ -887,10 +936,12 @@ class _MangaChapterPageGalleryState
                             ref.invalidate(mangaReaderProvider(chapter.id!));
                           }
                           if (context.mounted) {
-                            pushReplacementMangaReaderView(
-                              chapter: chapter,
-                              context: context,
+                            // Saved now, for the new reader to open at: this
+                            // one saves in its dispose, after that.
+                            _saveCurrentPage(
+                              pageViewToActualIndex(_currentIndex ?? 0),
                             );
+                            _replaceWith(chapter);
                           }
                         }
                       : null,
@@ -919,6 +970,7 @@ class _MangaChapterPageGalleryState
                     if (isDoublePageActive) {
                       jumpIndex = actualToPageViewIndex(jumpIndex);
                     }
+                    endContinuousRestore();
                     _currentIndex = jumpIndex;
                     _currentPageViewIndex.value = jumpIndex;
                     navigationService.jumpToPage(
@@ -927,8 +979,10 @@ class _MangaChapterPageGalleryState
                     );
                   },
                   onReaderModeChanged: (mode, ref) {
+                    // Read in the mode it was kept in, before the new one.
+                    final page = getCurrentPagesActualIndex();
                     ref.read(_currentReaderMode.notifier).state = mode;
-                    _setReaderMode(mode, ref, fromUser: true);
+                    _setReaderMode(mode, ref, forceIndex: page, fromUser: true);
                   },
                   onPageModeToggle: () async {
                     final readerMode = ref.read(_currentReaderMode);
@@ -984,8 +1038,14 @@ class _MangaChapterPageGalleryState
                     onAutoPageScroll: _autoPagescroll,
                     seriesName: _readerController.getManga().name ?? '',
                     onReaderModeChanged: (mode, widgetRef) {
+                      final page = getCurrentPagesActualIndex();
                       widgetRef.read(_currentReaderMode.notifier).state = mode;
-                      _setReaderMode(mode, widgetRef, fromUser: true);
+                      _setReaderMode(
+                        mode,
+                        widgetRef,
+                        forceIndex: page,
+                        fromUser: true,
+                      );
                     },
                     onAutoScrollSave: (enabled, offset) {
                       _readerController.setAutoScroll(enabled, offset);
@@ -1075,17 +1135,16 @@ class _MangaChapterPageGalleryState
     final range = _listController.visibleRange;
     if (range == null) return;
     final (first, last) = range;
-    if (_initialContinuousJumpPending) {
+    if (initialContinuousJumpPending) {
       if (!isUserDragging) {
-        final targetIndex = _initialContinuousTargetIndex;
+        final targetIndex = initialContinuousTargetIndex;
         if (targetIndex != null && _currentIndex != targetIndex) {
           _currentIndex = targetIndex;
           _currentPageViewIndex.value = targetIndex;
         }
         return;
       }
-      _initialContinuousJumpPending = false;
-      _initialContinuousTargetIndex = null;
+      endContinuousRestore();
     }
     final newIndex = first;
     final bool pageChanged = _currentIndex != newIndex;
@@ -1121,35 +1180,9 @@ class _MangaChapterPageGalleryState
     }
   }
 
-  void _onContinuousPageImageLoaded(int index) {
-    if (!_initialContinuousJumpPending ||
-        !_cachedReaderMode.isContinuous ||
-        _initialContinuousTargetIndex == null) {
-      return;
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_initialContinuousJumpPending) return;
-      final targetIndex = _initialContinuousTargetIndex;
-      if (targetIndex == null ||
-          !_listController.isAttached ||
-          !_continuousScrollController.hasClients) {
-        return;
-      }
-      _listController.jumpToItem(
-        index: targetIndex,
-        scrollController: _continuousScrollController,
-        alignment: 0.0,
-      );
-    });
-  }
-
   void _initCurrentIndex() async {
     final readerMode = _cachedReaderMode;
     _currentPageDisplayIndex.value = _savedPageIndex;
-
-    // Initialize the preload manager with bounded memory (from ReaderMemoryManagement mixin)
-    initializePreloadManager(_chapterUrlModel, onPagesUpdated: () {});
 
     // Kick off ordered prefetch before the first frame so lower-indexed pages
     // win the HTTP race against the simultaneous widget-driven loads.
@@ -1171,7 +1204,12 @@ class _MangaChapterPageGalleryState
       }
     }
     ref.read(_currentReaderMode.notifier).state = readerMode;
-    _setReaderMode(readerMode, ref, forceIndex: _currentIndex);
+    // A page, not the spread _currentIndex is in double page mode.
+    _setReaderMode(
+      readerMode,
+      ref,
+      forceIndex: pageViewToActualIndex(_currentIndex!),
+    );
 
     if (!readerMode.isVerticalContinuous) {
       _autoScroll.value = false;
@@ -1317,6 +1355,7 @@ class _MangaChapterPageGalleryState
       }
     });
     if (fromUser) {
+      endContinuousRestore();
       Future.delayed(const Duration(seconds: 3), () {
         if (mounted && showNavigationOverlay) {
           setState(() => showNavigationOverlay = false);
@@ -1349,6 +1388,226 @@ class _MangaChapterPageGalleryState
         );
       }
     }
+  }
+
+  Widget? _buildKoharuReaderAction(
+    BuildContext context,
+    Chapter chapter,
+    List<UChapDataPreload> pages,
+  ) {
+    final settings = ref.watch(koharuSettingsProvider).asData?.value;
+    if (settings != null && !settings.enabled) return null;
+    final manga = _readerController.getManga();
+    KoharuProjectInfo? matched;
+    if (manga.source == 'koharu') {
+      final projects = ref.watch(koharuProjectsProvider).asData?.value ?? const [];
+      matched = projects
+          .where((p) => p.path == chapter.archivePath || p.name == manga.name)
+          .firstOrNull;
+    } else {
+      matched =
+          watchMatchedKoharuChapterProject(ref, manga, chapter) ??
+          watchMatchedKoharuProject(ref, manga);
+    }
+
+    return IconButton(
+      tooltip: matched != null
+          ? 'Better Koharu GCP (${matched.translationPercent}% translated)'
+          : 'Send to Better Koharu GCP',
+      icon: Icon(
+        Symbols.translate_rounded,
+        color: matched != null ? context.shiori.color.accentInk : null,
+      ),
+      onPressed: () => _showKoharuReaderSheet(
+        context,
+        manga: manga,
+        chapter: chapter,
+        pages: pages,
+        matched: matched,
+      ),
+    );
+  }
+
+  Future<void> _showKoharuReaderSheet(
+    BuildContext context, {
+    required Manga manga,
+    required Chapter chapter,
+    required List<UChapDataPreload> pages,
+    required KoharuProjectInfo? matched,
+  }) async {
+    final actualIndex = pageViewToActualIndex(_currentIndex ?? 0);
+    final currentPageData =
+        (actualIndex >= 0 && actualIndex < pages.length)
+        ? pages[actualIndex]
+        : null;
+    final currentPageIndex = currentPageData?.pageIndex ?? actualIndex;
+    final bridge = ref.read(koharuBridgeServiceProvider);
+    final settings = await ref.read(koharuSettingsProvider.future);
+    final isKoharuChapter = manga.source == 'koharu';
+    if (!context.mounted) return;
+
+    await showShioriSheet<void>(
+      context,
+      title: 'Better Koharu GCP',
+      builder: (sheetCtx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isKoharuChapter) ...[
+              ListTile(
+                leading: const Icon(Symbols.refresh_rounded),
+                title: const Text('Reload Latest from Koharu'),
+                subtitle: const Text(
+                  'Re-read .khr project and render any newly updated pages',
+                ),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  ref.invalidate(getChapterPagesProvider(chapter: chapter));
+                  if (chapter.id != null) {
+                    ref.invalidate(mangaReaderProvider(chapter.id!));
+                  }
+                  _saveCurrentPage(actualIndex);
+                  _replaceWith(chapter);
+                },
+              ),
+              if (matched != null)
+                ListTile(
+                  leading: const Icon(Symbols.sync_rounded),
+                  title: const Text('Sync Translation to Local Library'),
+                  subtitle: Text(describeKoharuOutputDestination(settings)),
+                  onTap: () async {
+                    Navigator.pop(sheetCtx);
+                    await showSyncKoharuProjectDialog(
+                      context: context,
+                      ref: ref,
+                      project: matched,
+                    );
+                  },
+                ),
+              if (chapter.archivePath != null)
+                ListTile(
+                  leading: const Icon(Symbols.folder_open_rounded),
+                  title: const Text('Reveal .khr in Finder'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    bridge.revealProject(chapter.archivePath!);
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Symbols.open_in_new_rounded),
+                title: const Text('Open Better Koharu GCP'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  bridge.launchBetterKoharu(settings);
+                },
+              ),
+            ] else ...[
+              if (matched != null) ...[
+                ListTile(
+                  leading: const Icon(Symbols.menu_book_rounded),
+                  title: const Text('Read Koharu Translation'),
+                  subtitle: Text(
+                    '${matched.name} • ${matched.translationPercent}% translated (jump to page ${currentPageIndex + 1})',
+                  ),
+                  onTap: () async {
+                    Navigator.pop(sheetCtx);
+                    await openKoharuInNativeReader(
+                      context: context,
+                      ref: ref,
+                      project: matched,
+                      initialPageIndex: currentPageIndex,
+                      linkedManga: manga,
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Symbols.sync_rounded),
+                  title: const Text('Sync Translation to Local Library'),
+                  subtitle: Text(describeKoharuOutputDestination(settings)),
+                  onTap: () async {
+                    Navigator.pop(sheetCtx);
+                    await showSyncKoharuProjectDialog(
+                      context: context,
+                      ref: ref,
+                      project: matched,
+                      linkedManga: manga,
+                    );
+                  },
+                ),
+              ],
+              ListTile(
+                leading: const Icon(Symbols.translate_rounded),
+                title: const Text('Send This Chapter to Koharu'),
+                subtitle: Text(chapter.name ?? manga.name ?? ''),
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  await showSendChaptersToKoharuDialog(
+                    context: context,
+                    ref: ref,
+                    manga: manga,
+                    chapters: [chapter],
+                  );
+                },
+              ),
+              if (currentPageData != null)
+                ListTile(
+                  leading: const Icon(Symbols.add_photo_alternate_rounded),
+                  title: Text(
+                    'Send Current Page (${currentPageIndex + 1}) to Koharu',
+                  ),
+                  subtitle: const Text(
+                    'Works for both downloaded and streamed online pages',
+                  ),
+                  onTap: () async {
+                    Navigator.pop(sheetCtx);
+                    final bytes = await currentPageData.getImageBytes;
+                    if (bytes == null || !context.mounted) return;
+                    final chapTitle =
+                        currentPageData.chapter?.name ?? chapter.name ?? '';
+                    final pageNum =
+                        (currentPageData.pageIndex ?? currentPageIndex) + 1;
+                    final label = KoharuMatcher.sanitizeKoharuProjectName(
+                      '${chapTitle.isNotEmpty ? "$chapTitle - " : ""}page_${pageNum.toString().padLeft(4, '0')}',
+                    );
+                    await sendSingleReaderPageToKoharu(
+                      context: context,
+                      ref: ref,
+                      manga: manga,
+                      pageLabel: label,
+                      imageBytes: bytes,
+                    );
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Symbols.link_rounded),
+                title: Text(
+                  matched != null
+                      ? 'Change Linked Koharu Project...'
+                      : 'Link Existing Koharu Project...',
+                ),
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  await showLinkKoharuProjectSheet(
+                    context: context,
+                    ref: ref,
+                    manga: manga,
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Symbols.open_in_new_rounded),
+                title: const Text('Open Better Koharu GCP'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  bridge.launchBetterKoharu(settings);
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   void _goBack(BuildContext context) {

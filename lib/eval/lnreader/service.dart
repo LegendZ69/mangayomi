@@ -1,6 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter_qjs/flutter_qjs.dart';
+import 'package:mangayomi/eval/javascript/js_errors.dart';
+import 'package:mangayomi/eval/javascript/js_runtime.dart';
 import 'package:mangayomi/eval/lnreader/http.dart';
 import 'package:mangayomi/eval/lnreader/m_plugin.dart';
 import 'package:mangayomi/eval/model/filter.dart';
@@ -23,11 +27,18 @@ import 'js_polyfills.dart';
 JavascriptRuntime getJavascriptRuntime({
   Map<String, dynamic>? extraArgs = const {},
 }) {
-  JavascriptRuntime runtime;
-  runtime = QuickJsRuntime2(stackSize: 1024 * 1024 * 4);
-  runtime.enableHandlePromises();
-  return runtime;
+  return newExtensionJsRuntime(stackSize: 1024 * 1024 * 4);
 }
+
+/// How many chapter pages [LNReaderExtensionService.getDetail] asks a plugin
+/// for at a time. One after another, a long novel (a hundred pages and more)
+/// outlasted the time the caller waits for the worker; a browser's worth of
+/// parallel requests is what a site sees from a reader anyway.
+const _chapterPageBatch = 4;
+
+/// Marks a stored value that `storage.set` gave an expiry, so that it can be
+/// told from what a plugin stored itself.
+const _storageExpiresField = '__mangayomi_expires';
 
 class LNReaderExtensionService implements ExtensionService {
   late JavascriptRuntime runtime;
@@ -57,7 +68,11 @@ module={},exports=Function("return this")(),Object.defineProperties(module,{name
     runtime.onMessage('ln_storage_set', (dynamic args) {
       final key = args[0]?.toString();
       if (key == null) return null;
-      _setStoredPreference(key, args[1]);
+      _setStoredPreference(
+        key,
+        args[1],
+        expires: args.length > 2 ? args[2] : null,
+      );
       return null;
     });
     runtime.onMessage('ln_storage_delete', (dynamic args) {
@@ -134,7 +149,7 @@ const require = (package) => {
                 expires: exp
               };
               try {
-                sendMessage("ln_storage_set", JSON.stringify([key, value]));
+                sendMessage("ln_storage_set", JSON.stringify([key, value, exp]));
               } catch (_) {}
             },
             delete: (key) => {
@@ -174,10 +189,24 @@ const require = (package) => {
   }
 };
 ''');
-    runtime.evaluate('''
+    // evaluate() reports a failure by returning a result with isError set; it
+    // does not throw. Ignoring that left `extension` undefined while the
+    // runtime was marked initialized, so a plugin that never loaded answered
+    // every call with its default and looked like a site with no novels. The
+    // same mistake as #873 in the JS sources.
+    try {
+      _throwIfError(
+        runtime.evaluate('''
 ${source.sourceCode}
 const extension = exports.default;
-''');
+'''),
+        'loading the plugin',
+      );
+    } catch (_) {
+      // dispose() only frees a plugin that loaded.
+      runtime.dispose();
+      rethrow;
+    }
     _isInitialized = true;
   }
 
@@ -185,6 +214,8 @@ const extension = exports.default;
   void dispose() {
     if (!_isInitialized) return;
     _jsCheerio.dispose();
+    // The engine is native memory nothing else frees.
+    runtime.dispose();
     _isInitialized = false;
   }
 
@@ -230,7 +261,9 @@ const extension = exports.default;
               ),
             )
             .toList();
-    return MPages(list: items, hasNextPage: true);
+    // LNReader plugins have no way to say a listing is over: an empty page is
+    // the end, as it is in LNReader itself.
+    return MPages(list: items, hasNextPage: items.isNotEmpty);
   }
 
   @override
@@ -250,7 +283,7 @@ const extension = exports.default;
               ),
             )
             .toList();
-    return MPages(list: items, hasNextPage: true);
+    return MPages(list: items, hasNextPage: items.isNotEmpty);
   }
 
   @override
@@ -270,7 +303,7 @@ const extension = exports.default;
               ),
             )
             .toList();
-    return MPages(list: items, hasNextPage: true);
+    return MPages(list: items, hasNextPage: items.isNotEmpty);
   }
 
   @override
@@ -283,23 +316,44 @@ const extension = exports.default;
     if (chapters.isEmpty || (item.totalPages != null && item.totalPages! > 1)) {
       final paginatedChapters = <ChapterItem>[...chapters];
       int pageNum = paginatedChapters.isEmpty ? 1 : 2;
-      final maxPages = item.totalPages ?? 50;
-      while (pageNum <= maxPages) {
-        try {
-          final raw = await _extensionCallAsync<Map<String, dynamic>>(
-            'parsePage(${jsonEncode(item.path)}, ${jsonEncode(pageNum.toString())})',
-            <String, dynamic>{},
-          );
-          final sourcePage = SourcePage.fromJson(raw);
-          if (sourcePage.chapters.isEmpty) break;
-          paginatedChapters.addAll(sourcePage.chapters);
-          if (item.totalPages == null &&
-              (sourcePage.chapters.length < 5 || pageNum >= 50)) {
+      final totalPages = item.totalPages;
+      // parsePage is optional: a plugin that lists every chapter in
+      // parseNovel does not define it.
+      final hasParsePage =
+          runtime
+              .evaluate('typeof extension.parsePage === "function"')
+              .stringResult ==
+          'true';
+      if (hasParsePage && totalPages != null) {
+        // The plugin said how many pages there are, so they can be asked for
+        // side by side, and one that fails is a failure: taking it for the
+        // last page silently cut the chapter list short.
+        pages:
+        while (pageNum <= totalPages) {
+          final last = min(pageNum + _chapterPageBatch - 1, totalPages);
+          final batch = await Future.wait([
+            for (var page = pageNum; page <= last; page++)
+              _parsePage(item.path, page),
+          ]);
+          for (final sourcePage in batch) {
+            if (sourcePage.chapters.isEmpty) break pages;
+            paginatedChapters.addAll(sourcePage.chapters);
+          }
+          pageNum = last + 1;
+        }
+      } else if (hasParsePage) {
+        // No page count: walk the pages until one comes back empty, short, or
+        // fails, which is how such a plugin says there are no more.
+        while (pageNum <= 50) {
+          try {
+            final sourcePage = await _parsePage(item.path, pageNum);
+            if (sourcePage.chapters.isEmpty) break;
+            paginatedChapters.addAll(sourcePage.chapters);
+            if (sourcePage.chapters.length < 5) break;
+            pageNum++;
+          } catch (_) {
             break;
           }
-          pageNum++;
-        } catch (_) {
-          break;
         }
       }
       if (paginatedChapters.isNotEmpty) {
@@ -341,6 +395,15 @@ const extension = exports.default;
     );
   }
 
+  Future<SourcePage> _parsePage(String path, int page) async {
+    return SourcePage.fromJson(
+      await _extensionCallAsync<Map<String, dynamic>>(
+        'parsePage(${jsonEncode(path)}, ${jsonEncode(page.toString())})',
+        <String, dynamic>{},
+      ),
+    );
+  }
+
   @override
   Future<List<PageUrl>> getPageList(String url) async {
     return [];
@@ -354,7 +417,8 @@ const extension = exports.default;
   @override
   Future<String> getHtmlContent(String name, String url) async {
     _init();
-    final res = (await runtime.handlePromise(
+    final res = (await settleJsPromise(
+      runtime,
       await runtime.evaluateAsync(
         'jsonStringify(() => extension.parseChapter(${jsonEncode(url)}))',
       ),
@@ -570,17 +634,35 @@ const extension = exports.default;
         key,
       );
       if (strVal != null && strVal.value != null) {
+        dynamic decoded;
         try {
-          return jsonDecode(strVal.value!);
+          decoded = jsonDecode(strVal.value!);
         } catch (_) {
           return strVal.value;
         }
+        if (decoded is Map && decoded[_storageExpiresField] is num) {
+          if (DateTime.now().millisecondsSinceEpoch >
+              (decoded[_storageExpiresField] as num)) {
+            _removeStringValue(strVal);
+            return null;
+          }
+          return decoded['value'];
+        }
+        return decoded;
       }
     } catch (_) {}
     return null;
   }
 
-  void _setStoredPreference(String key, dynamic val) {
+  void _removeStringValue(SourcePreferenceStringValue stored) {
+    unawaited(
+      sourcePreferenceRepository
+          .deleteStringValue(stored.id)
+          .catchError((_) {}),
+    );
+  }
+
+  void _setStoredPreference(String key, dynamic val, {dynamic expires}) {
     if (source.id == null) return;
     try {
       final pref = sourcePreferenceRepository.findByKey(source.id, key);
@@ -602,18 +684,29 @@ const extension = exports.default;
               .map((e) => e.toString())
               .toList();
         }
-        sourcePreferenceRepository.save(pref, source, pref);
+        unawaited(
+          sourcePreferenceRepository
+              .save(pref, source, pref)
+              .catchError((_) {}),
+        );
       } else {
-        final str = val is String ? val : jsonEncode(val);
+        // Every call runs in a runtime of its own, so an expiry kept only in
+        // the runtime's map was gone by the next call and the value never
+        // expired. It is stored with the value instead. 0 is no expiry, as
+        // it is for the shim (`item.expires && ...`) and for LNReader.
+        final str = expires is num && expires != 0
+            ? jsonEncode({_storageExpiresField: expires, 'value': val})
+            : val is String
+            ? val
+            : jsonEncode(val);
         final existing = sourcePreferenceRepository.findStringValueByKey(
           source.id,
           key,
         );
-        sourcePreferenceRepository.saveStringValue(
-          source.id!,
-          key,
-          str,
-          existing,
+        unawaited(
+          sourcePreferenceRepository
+              .saveStringValue(source.id!, key, str, existing)
+              .catchError((_) {}),
         );
       }
     } catch (_) {}
@@ -626,14 +719,9 @@ const extension = exports.default;
         source.id,
         key,
       );
-      if (existing != null) {
-        sourcePreferenceRepository.saveStringValue(
-          source.id!,
-          key,
-          '',
-          existing,
-        );
-      }
+      // Remove the row: writing an empty string over it made a later
+      // storage.get answer '' where the plugin expects undefined.
+      if (existing != null) _removeStringValue(existing);
     } catch (_) {}
   }
 
@@ -652,20 +740,54 @@ const extension = exports.default;
     }
   }
 
+  /// Calls the plugin and decodes what it answers.
+  ///
+  /// [def] stands in for a plugin that answers nothing (undefined or null).
+  /// It used to stand in for every failure as well, so being offline, a
+  /// blocked site and an exception inside the plugin all looked like a site
+  /// with no results, or like a novel with no path.
   Future<T> _extensionCallAsync<T>(String call, T def) async {
     _init();
 
-    try {
-      final promised = await runtime.handlePromise(
-        await runtime.evaluateAsync('jsonStringify(() => extension.$call)'),
-      );
+    final evaluated = await runtime.evaluateAsync(
+      'jsonStringify(() => extension.$call)',
+    );
+    _throwIfError(evaluated, call);
 
-      return jsonDecode(promised.stringResult) as T;
+    final JsEvalResult promised;
+    try {
+      promised = await settleJsPromise(runtime, evaluated);
     } catch (e) {
+      // A rejected promise arrives as the error it was rejected with.
+      throw Exception(
+        jsExtensionErrorMessage(
+          sourceName: source.name ?? 'unknown',
+          whileDoing: call,
+          reported: e.toString(),
+        ),
+      );
+    }
+
+    try {
+      return jsonDecode(promised.stringResult) as T;
+    } catch (_) {
       if (def != null) {
         return def;
       }
       rethrow;
     }
+  }
+
+  /// Turns a failed evaluation into an error that names the plugin and
+  /// repeats what it reported.
+  void _throwIfError(JsEvalResult result, String what) {
+    if (!result.isError) return;
+    throw Exception(
+      jsExtensionErrorMessage(
+        sourceName: source.name ?? 'unknown',
+        whileDoing: what,
+        reported: result.stringResult,
+      ),
+    );
   }
 }

@@ -94,13 +94,7 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                 Ok(s) => s,
                 Err(_) => return -2,
             };
-            let unescaped = text
-                .replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&apos;", "'");
+            let unescaped = unescape_entities(&text);
             caller
                 .data_mut()
                 .store
@@ -313,15 +307,7 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
             let fragment = Html::parse_fragment(&html);
             let mut doc = node.doc.html.lock();
             detach_children(&mut doc.tree, node.id);
-            let src_root = fragment.tree.root().id();
-            let child_ids: Vec<_> = fragment
-                .tree
-                .get(src_root)
-                .unwrap()
-                .children()
-                .map(|c| c.id())
-                .collect();
-            for c in child_ids {
+            for c in fragment_nodes(&fragment) {
                 append_clone(&mut doc.tree, node.id, &fragment.tree, c);
             }
             0
@@ -895,12 +881,12 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
             let t = match caller.data().store.get(desc) {
                 Some(StoredValue::HtmlDocRoot(doc)) => {
                     let d = doc.html.lock();
-                    d.root_element().text().collect::<Vec<_>>().join(" ")
+                    normalized_text(&d, d.root_element().id())
                 }
                 Some(StoredValue::HtmlNode(n)) => {
                     let doc = n.doc.html.lock();
                     element_of(&doc, n.id)
-                        .map(|e| e.text().collect::<Vec<_>>().join(" "))
+                        .map(|e| normalized_text(&doc, e.id()))
                         .unwrap_or_default()
                 }
                 Some(StoredValue::HtmlNodeList(list)) => list
@@ -908,7 +894,7 @@ pub(crate) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
                     .map(|n| {
                         let doc = n.doc.html.lock();
                         element_of(&doc, n.id)
-                            .map(|e| e.text().collect::<Vec<_>>().join(" "))
+                            .map(|e| normalized_text(&doc, e.id()))
                             .unwrap_or_default()
                     })
                     .collect::<Vec<_>>()
@@ -1069,6 +1055,13 @@ fn element_children_of(doc: Arc<HtmlDoc>, id: NodeId) -> Vec<HtmlNode> {
         .collect()
 }
 
+/// The parsed nodes of a fragment. `Html::parse_fragment` puts them in an
+/// `<html>` element under the tree root; copying the root's children would
+/// copy that wrapper too.
+fn fragment_nodes(fragment: &Html) -> Vec<NodeId> {
+    fragment.root_element().children().map(|c| c.id()).collect()
+}
+
 fn detach_children(tree: &mut Tree<Node>, id: NodeId) {
     let child_ids: Vec<_> = tree
         .get(id)
@@ -1117,12 +1110,7 @@ fn insert_html(
     };
     let fragment = Html::parse_fragment(&html);
     let mut doc = node.doc.html.lock();
-    let src_root = fragment.tree.root().id();
-    let child_ids: Vec<_> = fragment
-        .tree
-        .get(src_root)
-        .map(|n| n.children().map(|c| c.id()).collect())
-        .unwrap_or_default();
+    let child_ids = fragment_nodes(&fragment);
 
     if prepend {
         let existing_first = doc
@@ -1156,6 +1144,215 @@ fn insert_html(
     0
 }
 
+/// jsoup's (and SwiftSoup's) `Element.text()`, which Aidoku sources are
+/// written against: whitespace runs collapse to one space, text nodes join
+/// with nothing between them, a space separates block elements and `<br>`,
+/// and script/style contents are data, not text.
+fn normalized_text(doc: &Html, id: NodeId) -> String {
+    let Some(root) = doc.tree.get(id) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut skipped = 0usize;
+    let mut preserved = 0usize;
+    for edge in root.traverse() {
+        match edge {
+            ego_tree::iter::Edge::Open(node) => match node.value() {
+                Node::Text(t) if skipped == 0 => {
+                    if preserved > 0 {
+                        out.push_str(t);
+                    } else {
+                        append_collapsed(&mut out, t);
+                    }
+                }
+                Node::Element(e) => {
+                    let name = e.name();
+                    if matches!(name, "script" | "style") {
+                        skipped += 1;
+                    } else if skipped == 0
+                        && (is_block(name) || name == "br")
+                        && !out.is_empty()
+                        && !out.ends_with(' ')
+                    {
+                        out.push(' ');
+                    }
+                    if matches!(name, "pre" | "plaintext" | "title" | "textarea") {
+                        preserved += 1;
+                    }
+                }
+                _ => {}
+            },
+            ego_tree::iter::Edge::Close(node) => {
+                if let Node::Element(e) = node.value() {
+                    let name = e.name();
+                    if matches!(name, "script" | "style") {
+                        skipped -= 1;
+                    } else if skipped == 0
+                        && is_block(name)
+                        && node.next_sibling().is_some()
+                        && !out.is_empty()
+                        && !out.ends_with(' ')
+                    {
+                        out.push(' ');
+                    }
+                    if matches!(name, "pre" | "plaintext" | "title" | "textarea") {
+                        preserved -= 1;
+                    }
+                }
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
+fn append_collapsed(out: &mut String, text: &str) {
+    let mut last_was_space = out.is_empty() || out.ends_with(' ');
+    for c in text.chars() {
+        match c {
+            ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}' => {
+                if !last_was_space {
+                    out.push(' ');
+                    last_was_space = true;
+                }
+            }
+            // Zero-width space and soft hyphen, which jsoup leaves out.
+            '\u{200b}' | '\u{ad}' => {}
+            c => {
+                out.push(c);
+                last_was_space = false;
+            }
+        }
+    }
+}
+
+/// jsoup's block tags: these start on a line of their own in `text()`.
+fn is_block(name: &str) -> bool {
+    matches!(
+        name,
+        "html"
+            | "head"
+            | "body"
+            | "frameset"
+            | "noscript"
+            | "meta"
+            | "link"
+            | "title"
+            | "frame"
+            | "noframes"
+            | "section"
+            | "nav"
+            | "aside"
+            | "hgroup"
+            | "header"
+            | "footer"
+            | "p"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "ul"
+            | "ol"
+            | "pre"
+            | "div"
+            | "blockquote"
+            | "hr"
+            | "address"
+            | "figure"
+            | "figcaption"
+            | "form"
+            | "fieldset"
+            | "ins"
+            | "del"
+            | "dl"
+            | "dt"
+            | "dd"
+            | "li"
+            | "table"
+            | "caption"
+            | "thead"
+            | "tfoot"
+            | "tbody"
+            | "colgroup"
+            | "col"
+            | "tr"
+            | "th"
+            | "td"
+            | "video"
+            | "audio"
+            | "canvas"
+            | "details"
+            | "menu"
+            | "plaintext"
+            | "template"
+            | "article"
+            | "main"
+            | "svg"
+            | "math"
+            | "center"
+            | "dir"
+            | "applet"
+            | "marquee"
+            | "listing"
+    )
+}
+
+/// Decodes character references in one pass, so an escaped one such as
+/// `&amp;lt;` comes out as `&lt;` rather than being decoded twice. Named
+/// references come from the HTML5 table, numeric ones in either base; a
+/// lone `&` or an unknown name stays as written.
+fn unescape_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match decode_entity(rest) {
+            Some((decoded, len)) => {
+                out.push_str(&decoded);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Decodes the reference `s` starts with (`&name;`, `&#nn;` or `&#xhh;`),
+/// returning it with the length it took.
+fn decode_entity(s: &str) -> Option<(String, usize)> {
+    let end = s
+        .char_indices()
+        .skip(1)
+        .take(40)
+        .find(|&(_, c)| c == ';')?
+        .0;
+    let name = &s[1..end];
+    let decoded = if let Some(number) = name.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse::<u32>().ok()?,
+        };
+        char::from_u32(code).filter(|&c| c != '\0')?.to_string()
+    } else {
+        // The table also holds every prefix of a name, as (0, 0).
+        let &(first, second) = html5ever::data::NAMED_ENTITIES
+            .get(&s[1..=end])
+            .filter(|&&(first, _)| first != 0)?;
+        [first, second]
+            .into_iter()
+            .filter(|&c| c != 0)
+            .filter_map(char::from_u32)
+            .collect()
+    };
+    Some((decoded, end + 1))
+}
+
 fn resolve_absolute_url(base: Option<&str>, val: &str) -> String {
     if val.starts_with("http://") || val.starts_with("https://") {
         return val.to_string();
@@ -1176,4 +1373,63 @@ fn html5ever_qualname(name: &str) -> html5ever::QualName {
         html5ever::Namespace::from("http://www.w3.org/1999/xhtml"),
         html5ever::LocalName::from(name),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(doc: &Html, css: &str) -> NodeId {
+        doc.select(&scraper::Selector::parse(css).unwrap())
+            .next()
+            .unwrap()
+            .id()
+    }
+
+    #[test]
+    fn text_is_normalized_like_jsoup() {
+        let doc = Html::parse_document(
+            "<a>\n  <span>Chapter 12</span>\n  <span>Title</span>\n</a>\
+             <p>10<sup>.5</sup><script>x()</script></p>\
+             <div><p>One</p><p>Two</p>three<br>four</div>\
+             <pre>a\n  b</pre>",
+        );
+        assert_eq!(normalized_text(&doc, first(&doc, "a")), "Chapter 12 Title");
+        assert_eq!(normalized_text(&doc, first(&doc, "p")), "10.5");
+        assert_eq!(
+            normalized_text(&doc, first(&doc, "div")),
+            "One Two three four"
+        );
+        assert_eq!(normalized_text(&doc, first(&doc, "pre")), "a\n  b");
+    }
+
+    #[test]
+    fn unescapes_in_one_pass() {
+        assert_eq!(unescape_entities("&amp;lt;3"), "&lt;3");
+        assert_eq!(unescape_entities("Tom &amp;amp; Jerry"), "Tom &amp; Jerry");
+        assert_eq!(
+            unescape_entities("It&#039;s &#x27;a&#39; &quot;b&quot;"),
+            "It's 'a' \"b\""
+        );
+        assert_eq!(
+            unescape_entities("a&nbsp;b&hellip; &lt;i&gt;"),
+            "a\u{a0}b\u{2026} <i>"
+        );
+        assert_eq!(
+            unescape_entities("R&D & Q&A; &bogus; &"),
+            "R&D & Q&A; &bogus; &"
+        );
+    }
+
+    #[test]
+    fn inserted_html_has_no_html_wrapper() {
+        let mut doc = Html::parse_document("<div id=x><b>old</b></div>");
+        let x = first(&doc, "#x");
+        let fragment = Html::parse_fragment("<p>a</p>");
+        detach_children(&mut doc.tree, x);
+        for c in fragment_nodes(&fragment) {
+            append_clone(&mut doc.tree, x, &fragment.tree, c);
+        }
+        assert_eq!(element_of(&doc, x).unwrap().inner_html(), "<p>a</p>");
+    }
 }

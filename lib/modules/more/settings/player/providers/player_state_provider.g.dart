@@ -755,6 +755,129 @@ abstract class _$RememberPlayerBrightnessState extends $Notifier<bool> {
   }
 }
 
+/// Whether each episode starts at the speed the last one ended with.
+
+@ProviderFor(RememberPlayerSpeedState)
+final rememberPlayerSpeedStateProvider = RememberPlayerSpeedStateProvider._();
+
+/// Whether each episode starts at the speed the last one ended with.
+final class RememberPlayerSpeedStateProvider
+    extends $NotifierProvider<RememberPlayerSpeedState, bool> {
+  /// Whether each episode starts at the speed the last one ended with.
+  RememberPlayerSpeedStateProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'rememberPlayerSpeedStateProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$rememberPlayerSpeedStateHash();
+
+  @$internal
+  @override
+  RememberPlayerSpeedState create() => RememberPlayerSpeedState();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(bool value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<bool>(value),
+    );
+  }
+}
+
+String _$rememberPlayerSpeedStateHash() =>
+    r'b2d9cebeb446ac750d0398cd5afa0eeb114902d1';
+
+/// Whether each episode starts at the speed the last one ended with.
+
+abstract class _$RememberPlayerSpeedState extends $Notifier<bool> {
+  bool build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<bool, bool>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<bool, bool>,
+              bool,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+/// How long the player's controls stay up, in seconds; null is the
+/// player's own default (see controlsHideDelay).
+
+@ProviderFor(PlayerControlsHideDelayState)
+final playerControlsHideDelayStateProvider =
+    PlayerControlsHideDelayStateProvider._();
+
+/// How long the player's controls stay up, in seconds; null is the
+/// player's own default (see controlsHideDelay).
+final class PlayerControlsHideDelayStateProvider
+    extends $NotifierProvider<PlayerControlsHideDelayState, int?> {
+  /// How long the player's controls stay up, in seconds; null is the
+  /// player's own default (see controlsHideDelay).
+  PlayerControlsHideDelayStateProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'playerControlsHideDelayStateProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$playerControlsHideDelayStateHash();
+
+  @$internal
+  @override
+  PlayerControlsHideDelayState create() => PlayerControlsHideDelayState();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(int? value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<int?>(value),
+    );
+  }
+}
+
+String _$playerControlsHideDelayStateHash() =>
+    r'10116c2b6a73d3182fe97815cf3464bbbed89521';
+
+/// How long the player's controls stay up, in seconds; null is the
+/// player's own default (see controlsHideDelay).
+
+abstract class _$PlayerControlsHideDelayState extends $Notifier<int?> {
+  int? build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<int?, int?>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<int?, int?>,
+              int?,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
 /// The player's fit, kept from one episode to the next (#996).
 
 @ProviderFor(PlayerVideoFitState)

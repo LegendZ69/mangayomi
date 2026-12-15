@@ -6,10 +6,50 @@ import 'package:shiori/shiori.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/anime/providers/auto_play_next_provider.dart';
+import 'package:mangayomi/modules/anime/widgets/subtitle_view.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mangayomi/modules/anime/widgets/tv_player_focusable.dart';
 import 'package:mangayomi/modules/anime/widgets/tv_player_pills.dart';
 import 'package:mangayomi/modules/anime/widgets/tv_player_seek_bar.dart';
+
+/// [child] (the TV controls, or nothing while the settings are docked) over
+/// the subtitles the app draws itself when libass is off. mpv shows none
+/// then, and only the phone and desktop controls carried a subtitle view, so
+/// the TV player showed no subtitles at all.
+class TvSubtitleLayer extends StatelessWidget {
+  const TvSubtitleLayer({
+    super.key,
+    required this.controller,
+    required this.useLibass,
+    required this.child,
+  });
+
+  final VideoController controller;
+  final bool useLibass;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (useLibass) return child;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: Consumer(
+            builder: (context, ref, _) => CustomSubtitleView(
+              controller: controller,
+              configuration: SubtitleViewConfiguration(
+                style: subtileTextStyle(ref),
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
 
 /// A dedicated, Netflix-style controls overlay for the anime player on TV.
 ///
@@ -35,6 +75,7 @@ class TvPlayerControls extends StatefulWidget {
     required this.buildQualityOptions,
     required this.speedListenable,
     required this.onSetSpeed,
+    required this.hideAfter,
   });
 
   final Player player;
@@ -55,6 +96,10 @@ class TvPlayerControls extends StatefulWidget {
   final ValueListenable<double> speedListenable;
   final ValueChanged<double> onSetSpeed;
 
+  /// How long the panel stays up after the last key (Settings › Player;
+  /// see controlsHideDelay).
+  final Duration hideAfter;
+
   @override
   State<TvPlayerControls> createState() => _TvPlayerControlsState();
 }
@@ -69,7 +114,6 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
   // press can still wake the panel — otherwise, on a keyboard, once it hides
   // there's nothing focused to receive the wake key.
   final FocusNode _rootFocus = FocusNode(debugLabel: 'tvPlayerRoot');
-  static const _hideAfter = Duration(seconds: 4);
 
   @override
   void initState() {
@@ -129,7 +173,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
 
   void _startHideTimer() {
     _hideTimer?.cancel();
-    _hideTimer = Timer(_hideAfter, _onHideTimer);
+    _hideTimer = Timer(widget.hideAfter, _onHideTimer);
   }
 
   void _onHideTimer() {

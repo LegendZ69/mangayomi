@@ -217,9 +217,13 @@ class SyncServer {
     Answer response;
     try {
       final deviceName = request.pairingDeviceName;
-      response = deviceName != null
-          ? await _pair(request, deviceName)
-          : _sync(request);
+      if (deviceName != null) {
+        // Answers it itself: what follows depends on the device still
+        // waiting for the answer.
+        await _pair(request, deviceName);
+        return;
+      }
+      response = _sync(request);
     } catch (error, stack) {
       _log.error('Request from ${request.peerAddress} failed', error, stack);
       response = _plain(500);
@@ -265,13 +269,17 @@ class SyncServer {
     }
   }
 
-  Future<Answer> _pair(IncomingRequest request, String deviceName) async {
+  Future<void> _pair(IncomingRequest request, String deviceName) async {
     final pairing = PendingPairing._(
       '${++_nextPairing}',
       deviceName.trim(),
       request.peerFingerprint,
       request.peerAddress,
     );
+    // The host let it through on the code, which closed its window: the
+    // code is used now, whatever the answer, so it is no longer shown.
+    _host.closePairing();
+    _invite = _inviteExpires = null;
     _pending[pairing.id] = pairing;
     _log.info(
       'Pairing request from "${pairing.deviceName}" at ${pairing.address}',
@@ -290,7 +298,8 @@ class SyncServer {
     if (!accepted) {
       _log.info('Pairing with "${pairing.deviceName}" refused');
       _events.add(PairingRefused(pairing));
-      return _plain(403);
+      _host.respond(id: request.id, answer: _plain(403));
+      return;
     }
     // Saved before the host lets it in, so a device it lets in is one it
     // still knows after a restart.
@@ -299,13 +308,23 @@ class SyncServer {
       name: pairing.deviceName,
       pairedAt: _clock(),
     );
+    final known = _database.hasDevice(device.fingerprint);
     _database.addDevice(device);
-    // The code was used: no one else pairs with it.
-    _host.closePairing();
-    _invite = _inviteExpires = null;
+    final delivered = _host.respond(
+      id: request.id,
+      answer: Answer(status: 200, body: _empty, approvePeer: true),
+    );
+    if (!delivered) {
+      // The device stopped waiting before it heard the answer, so the host
+      // did not let it in and the device thinks it failed: the database
+      // does not keep it either, unless it was paired before.
+      if (!known) _database.removeDevice(device.fingerprint);
+      _log.info('"${device.name}" stopped waiting before it was let in');
+      _events.add(PairingRefused(pairing));
+      return;
+    }
     _log.info('Paired "${device.name}" (${device.fingerprint})');
     _events.add(DevicePaired(device));
-    return Answer(status: 200, body: _empty, approvePeer: true);
   }
 
   static final _empty = Uint8List(0);

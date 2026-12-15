@@ -124,6 +124,8 @@ abstract class _$DownloadLocalFolderNameState extends $Notifier<String?> {
 /// Mangayomi/local/MangaName/Chapter2.cbz
 /// Mangayomi/local/AnimeName/Episode1.mp4
 /// Mangayomi/local/NovelName/NovelName.epub
+/// Mangayomi/local/GalleryName/Page1.jpg (a folder that holds its pages)
+/// Mangayomi/local/OneShot.cbz (also .mp4, .epub: a file on its own)
 /// ```
 /// **Supported filetypes:** (taken from lib/modules/library/providers/local_archive.dart, line 98)
 /// ```
@@ -145,6 +147,8 @@ final scanLocalLibraryProvider = ScanLocalLibraryProvider._();
 /// Mangayomi/local/MangaName/Chapter2.cbz
 /// Mangayomi/local/AnimeName/Episode1.mp4
 /// Mangayomi/local/NovelName/NovelName.epub
+/// Mangayomi/local/GalleryName/Page1.jpg (a folder that holds its pages)
+/// Mangayomi/local/OneShot.cbz (also .mp4, .epub: a file on its own)
 /// ```
 /// **Supported filetypes:** (taken from lib/modules/library/providers/local_archive.dart, line 98)
 /// ```
@@ -166,6 +170,8 @@ final class ScanLocalLibraryProvider
   /// Mangayomi/local/MangaName/Chapter2.cbz
   /// Mangayomi/local/AnimeName/Episode1.mp4
   /// Mangayomi/local/NovelName/NovelName.epub
+  /// Mangayomi/local/GalleryName/Page1.jpg (a folder that holds its pages)
+  /// Mangayomi/local/OneShot.cbz (also .mp4, .epub: a file on its own)
   /// ```
   /// **Supported filetypes:** (taken from lib/modules/library/providers/local_archive.dart, line 98)
   /// ```
@@ -199,4 +205,4 @@ final class ScanLocalLibraryProvider
   }
 }
 
-String _$scanLocalLibraryHash() => r'0b3286de36dd1c635f8e0960a714a83823fb7dfb';
+String _$scanLocalLibraryHash() => r'f5f1a64095c1da57d3b9ea35c99235533662225c';

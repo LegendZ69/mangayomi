@@ -170,10 +170,13 @@ class Filter {
         final options =
             (json['options'] as List?)?.map((e) => e.toString()).toList() ?? [];
         final ids = (json['ids'] as List?)?.map((e) => e.toString()).toList();
-        final rawDef = json['default'];
-        final defaultIncluded = rawDef is List
-            ? rawDef.map((e) => e.toString()).toList()
-            : null;
+        List<String>? stringList(Object? raw) =>
+            raw is List ? raw.map((e) => e.toString()).toList() : null;
+        // Aidoku names them defaultIncluded and defaultExcluded; 'default'
+        // is kept for sources that wrote the included ones under it.
+        final defaultIncluded =
+            stringList(json['defaultIncluded']) ?? stringList(json['default']);
+        final defaultExcluded = stringList(json['defaultExcluded']);
         cfg = FilterTypeMultiSelect(
           MultiSelectFilter(
             isGenre: isGenre,
@@ -182,6 +185,7 @@ class Filter {
             options: options,
             ids: ids,
             defaultIncluded: defaultIncluded,
+            defaultExcluded: defaultExcluded,
           ),
         );
         break;

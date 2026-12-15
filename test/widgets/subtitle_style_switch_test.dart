@@ -43,7 +43,11 @@ void main() {
     if (directory.existsSync()) directory.deleteSync(recursive: true);
   });
 
-  Future<void> pump(WidgetTester tester, {required bool useLibass}) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    required bool useLibass,
+    Brightness brightness = Brightness.dark,
+  }) async {
     tester.view.physicalSize = const Size(800, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -51,8 +55,10 @@ void main() {
       ProviderScope(
         child: MaterialApp(
           theme: buildShioriTheme(
-            brightness: Brightness.dark,
-            colors: FlexColor.schemesList[2].dark,
+            brightness: brightness,
+            colors: brightness == Brightness.dark
+                ? FlexColor.schemesList[2].dark
+                : FlexColor.schemesList[2].light,
             tintSurfaces: false,
             blendLevel: 10,
             density: ShioriDensity.phone,
@@ -111,5 +117,17 @@ void main() {
     await pump(tester, useLibass: false);
     expect(find.text('Use my subtitle style'), findsNothing);
     expect(styleLocked(tester), isFalse);
+  });
+
+  testWidgets('the section follows the sheet\'s theme, light included', (
+    tester,
+  ) async {
+    await pump(tester, useLibass: true, brightness: Brightness.light);
+    final sheet = tester.element(find.byType(AppearanceSectionWidget));
+    final row = tester.element(find.text('Use my subtitle style'));
+    // A theme of its own drew light labels on the light sheet.
+    expect(Theme.of(row).brightness, Brightness.light);
+    expect(row.shiori.color.fg, sheet.shiori.color.fg);
+    expect(row.shiori.color.fgMuted, sheet.shiori.color.fgMuted);
   });
 }

@@ -9,6 +9,8 @@ import 'package:mangayomi/modules/anime/mixins/anime_mpv_bridge_mixin.dart';
 import 'package:mangayomi/modules/anime/mixins/anime_player_settings_mixin.dart';
 import 'package:mangayomi/modules/anime/mixins/anime_track_selection_mixin.dart';
 import 'package:mangayomi/modules/anime/utils/always_on_top.dart';
+import 'package:mangayomi/modules/anime/utils/player_controls_timing.dart';
+import 'package:mangayomi/modules/anime/utils/player_lifecycle.dart';
 import 'package:mangayomi/modules/anime/utils/player_shortcuts.dart';
 import 'package:mangayomi/modules/anime/widgets/desktop.dart';
 import 'package:mangayomi/modules/anime/widgets/mobile_player_controls_layout.dart';
@@ -191,6 +193,10 @@ mixin AnimePlayerControlsMixin<T extends riv.ConsumerStatefulWidget>
       buildQualityOptions: buildTvQualityOptions,
       speedListenable: settingsPlaybackSpeed,
       onSetSpeed: settingsSetPlaybackSpeed,
+      hideAfter: controlsHideDelay(
+        seconds: ref.read(playerControlsHideDelayStateProvider),
+        tv: true,
+      ),
     );
   }
 
@@ -484,8 +490,12 @@ mixin AnimePlayerControlsMixin<T extends riv.ConsumerStatefulWidget>
   /// touch input. Reuses the existing player + episode-navigation methods.
   Widget wrapWithPlayerShortcuts(Widget child) {
     void seekBy(int seconds) {
+      // Kept inside the video: mpv counts a negative time from the end.
       mpvBridgePlayer.seek(
-        mpvBridgePlayer.state.position + Duration(seconds: seconds),
+        clampSeekTarget(
+          mpvBridgePlayer.state.position + Duration(seconds: seconds),
+          mpvBridgePlayer.state.duration,
+        ),
       );
     }
 

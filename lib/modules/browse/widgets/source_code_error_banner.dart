@@ -9,15 +9,29 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/services/source_code_errors.dart';
 import 'package:shiori/shiori.dart';
 
+/// Whether [source]'s code is text the code editor can open. A Mihon or
+/// Aidoku extension's is the base64 of its package: one line of megabytes
+/// the editor stalls on, and a stray keystroke saved it as a broken package.
+bool hasEditableCode(Source source) =>
+    source.sourceCodeLanguage != SourceCodeLanguage.mihon &&
+    source.sourceCodeLanguage != SourceCodeLanguage.aidoku;
+
 /// In developer mode, what failed when [source]'s code was run, on the page
 /// itself: which call, the error and its stack, to copy or to fix in the
 /// code editor straight away, rather than leaving to read the logs and
 /// coming back. Readers, outside developer mode, see nothing: the screen
 /// has fallen back and goes on.
 class SourceCodeErrorBanner extends ConsumerWidget {
-  const SourceCodeErrorBanner({super.key, required this.source});
+  const SourceCodeErrorBanner({
+    super.key,
+    required this.source,
+    this.onCodeEdited,
+  });
 
   final Source source;
+
+  /// Called once the code editor opened from here is closed.
+  final VoidCallback? onCodeEdited;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,17 +41,22 @@ class SourceCodeErrorBanner extends ConsumerWidget {
       builder: (context, errors, _) {
         final error = errors[source.id];
         if (error == null) return const SizedBox.shrink();
-        return _Banner(source: source, error: error);
+        return _Banner(
+          source: source,
+          error: error,
+          onCodeEdited: onCodeEdited,
+        );
       },
     );
   }
 }
 
 class _Banner extends StatelessWidget {
-  const _Banner({required this.source, required this.error});
+  const _Banner({required this.source, required this.error, this.onCodeEdited});
 
   final Source source;
   final SourceCodeError error;
+  final VoidCallback? onCodeEdited;
 
   @override
   Widget build(BuildContext context) {
@@ -126,13 +145,16 @@ class _Banner extends StatelessWidget {
                       botToast(l10n.error_copied, second: 2);
                     },
                   ),
-                  TextButton.icon(
-                    style: TextButton.styleFrom(foregroundColor: fg),
-                    icon: const Icon(Symbols.code_rounded),
-                    label: Text(l10n.edit_code),
-                    onPressed: () =>
-                        context.push('/codeEditor', extra: source.id),
-                  ),
+                  if (hasEditableCode(source))
+                    TextButton.icon(
+                      style: TextButton.styleFrom(foregroundColor: fg),
+                      icon: const Icon(Symbols.code_rounded),
+                      label: Text(l10n.edit_code),
+                      onPressed: () async {
+                        await context.push('/codeEditor', extra: source.id);
+                        onCodeEdited?.call();
+                      },
+                    ),
                 ],
               ),
             ],

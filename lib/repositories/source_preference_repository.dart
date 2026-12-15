@@ -91,7 +91,10 @@ class SourcePreferenceRepository {
             .toList();
         final idx = prefs.indexWhere((e) => e.key == sourcePreference.key);
         if (idx != -1) {
-          prefs[idx] = sourcePreference..id = null;
+          // A copy, so the id stays out of the JSON without being taken from
+          // the object stored below.
+          prefs[idx] = SourcePreference.fromJson(sourcePreference.toJson())
+            ..id = null;
           await isar.sources.put(
             source
               ..preferenceList = jsonEncode(
@@ -100,13 +103,14 @@ class SourcePreferenceRepository {
           );
         }
       }
-      if (existing != null) {
-        await isar.sourcePreferences.put(sourcePreference);
-      } else {
-        await isar.sourcePreferences.put(
-          sourcePreference..sourceId = source.id,
-        );
-      }
+      // Onto the row that holds this key, whatever id the object carries:
+      // one decoded from preferenceList has none, so each change inserted
+      // another row and findByKey kept returning the first value.
+      await isar.sourcePreferences.put(
+        sourcePreference
+          ..id = existing?.id
+          ..sourceId = source.id,
+      );
     }),
   );
 
@@ -128,6 +132,10 @@ class SourcePreferenceRepository {
         );
       }
     }),
+  );
+
+  Future<void> deleteStringValue(Id id) => dbWriteQueue.run(
+    () => isar.writeTxn(() => isar.sourcePreferenceStringValues.delete(id)),
   );
 
   Future<T> transaction<T>(FutureOr<T> Function() body) =>

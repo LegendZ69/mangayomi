@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -83,6 +84,25 @@ class CrashReport {
 /// more useful than the exception's class name, not to replace the stack.
 String? describeLikelyCause(String error) {
   final e = error.toLowerCase();
+  // Pages and covers of Mihon extensions come through the extension server's
+  // proxy, and the image loader names it in the cause. Asked first: the
+  // network branches below would otherwise claim "connection refused" for a
+  // server that simply is not running.
+  if (e.contains('no answer from the extension server')) {
+    return 'The extension server was not running when the image was asked '
+        'for. Starting it again, then reloading the chapter, usually brings '
+        'the pages back.';
+  }
+  if (e.contains('http 404 from the extension server')) {
+    return 'The extension server no longer knew this image: it was restarted '
+        'after the chapter was opened, so the page list is older than the '
+        'running server. Reloading the chapter fetches new links.';
+  }
+  if (e.contains('from the extension server')) {
+    return "The extension's own request to the source failed. The message "
+        "after the status is the source's answer, passed on by the "
+        'extension server.';
+  }
   if (e.contains('cloudflare') || e.contains('ddos-guard')) {
     return 'The source is behind Cloudflare and the check did not pass. '
         'Opening the source in the built-in browser once usually clears it.';
@@ -108,6 +128,14 @@ String? describeLikelyCause(String error) {
   }
   if (e.contains('filesystemexception') || e.contains('permission denied')) {
     return 'A file could not be read or written, often a storage permission.';
+  }
+  if (e.contains('failed to load') &&
+      RegExp(
+        r'https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/',
+      ).hasMatch(e)) {
+    return 'An image served by the local extension server could not be '
+        'loaded. The server may have restarted or not been running yet; '
+        'reloading the chapter or entry usually restores it.';
   }
   if (e.contains('failed to load') && e.contains('http')) {
     return 'An image could not be loaded. The source may need headers the '
@@ -255,10 +283,14 @@ String fingerprintOf(Object error) {
 ///
 /// URLs keep their host and lose their path, which is what makes a source
 /// recognisable without naming a title. Home directories become `~`, which
-/// also removes the account name from every file path in a stack.
+/// also removes the account name from every file path in a stack. The rest
+/// of a file path keeps only the folders the app or the system names and the
+/// file's extension: below them a download's path is the source, the title
+/// and the chapter, which is what the reader was reading.
 String redact(String text) {
   var out = text.replaceAllMapped(
-    RegExp(r'https?://([^\s/"\)]+)(/[^\s"\)]*)?'),
+    // Without the user and password some links carry before the host.
+    RegExp(r'https?://(?:[^\s/@"\)]*@)?([^\s/"\)]+)(/[^\s"\)]*)?'),
     (m) => 'https://${m.group(1)}/...',
   );
   out = out.replaceAll(RegExp(r'/(?:Users|home)/[^/\s]+'), '~');
@@ -266,6 +298,7 @@ String redact(String text) {
     RegExp(r'C:\\Users\\[^\\\s]+', caseSensitive: false),
     '~',
   );
+  out = _redactPaths(out);
   // Anything that looks like a credential, in a header dump or a query.
   out = out.replaceAllMapped(
     RegExp(
@@ -276,6 +309,146 @@ String redact(String text) {
     (m) => '${m.group(1)}${m.group(2)}<removed>',
   );
   return out;
+}
+
+/// Where a file path begins: in quotes, as dart:io's exceptions give one, or
+/// at the start of a word.
+final _pathStart = RegExp(
+  r'''(['"])(?=/|~[/\\]|[A-Za-z]:\\)'''
+  r'|(?:(?<=^|[\s(=\[])|(?<=file://))(?=/[^\s/]|~[/\\])'
+  r'|(?<![A-Za-z0-9])(?=[A-Za-z]:\\)',
+  multiLine: true,
+);
+
+/// The rest of a file's name after a space, up to an extension a download
+/// or the app's own files have.
+final _spacedFileName = RegExp(
+  r'''(?: [^\s'"/\\]+){1,4}?\.(?:cbz|zip|epub|pdf|jpe?g|png|webp|gif|avif|'''
+  r'''mp4|mkv|webm|ts|srt|vtt|ass|html|txt|json|part)(?=[\s'"),:;]|$)''',
+  caseSensitive: false,
+);
+
+/// Names the app and the systems it runs on give their folders and files.
+/// They say where a file was without saying what it was; any other name in a
+/// path was given by the reader or by a source.
+const _plainPathNames = {
+  '~',
+  'mangayomi',
+  'downloads',
+  'manga',
+  'anime',
+  'novel',
+  'databases',
+  'extension_server',
+  'torrents',
+  'tmp',
+  'mpv',
+  'backup',
+  'documents',
+  'library',
+  'application support',
+  'caches',
+  'appdata',
+  'roaming',
+  'local',
+  'storage',
+  'emulated',
+  'sdcard',
+  '0',
+  'var',
+  'mobile',
+  'containers',
+  'data',
+  'application',
+  'private',
+  'user',
+  'volumes',
+  'mnt',
+  'logs.txt',
+  'crash_reports.json',
+  'native_crash.txt',
+};
+
+String _redactPaths(String text) {
+  final out = StringBuffer();
+  var cursor = 0;
+  while (true) {
+    final match = _pathStart.allMatches(text, cursor).firstOrNull;
+    if (match == null) break;
+    final quote = match.group(1);
+    final start = match.end;
+    final end = quote == null
+        ? _unquotedPathEnd(text, start)
+        : _quotedPathEnd(text, start, quote);
+    out
+      ..write(text.substring(cursor, start))
+      ..write(_redactPath(text.substring(start, end)));
+    cursor = end;
+  }
+  out.write(text.substring(cursor));
+  return out.toString();
+}
+
+/// The last quote on the line rather than the first: titles have apostrophes.
+int _quotedPathEnd(String text, int start, String quote) {
+  var lineEnd = text.indexOf('\n', start);
+  if (lineEnd < 0) lineEnd = text.length;
+  final close = text.lastIndexOf(quote, lineEnd - 1);
+  return close > start ? close : _unquotedPathEnd(text, start);
+}
+
+int _unquotedPathEnd(String text, int start) {
+  // An apostrophe inside a word is a title's (JoJo's), not a closing quote.
+  final word = RegExp(r'''(?:[^\s'"]|'(?=[^\s'"]))*''');
+  var end = word.matchAsPrefix(text, start)!.end;
+  // A folder with spaces in its name ("Chapter 12 The Reunion"): the path
+  // goes on through the next few words while one of them is still a part of
+  // it, rather than a path or a link of its own.
+  var next = end;
+  var words = 0;
+  while (words < 6 && next < text.length && text[next] == ' ') {
+    final from = next + 1;
+    next = word.matchAsPrefix(text, from)!.end;
+    final part = text.substring(from, next);
+    if (part.contains('://') ||
+        RegExp(r'^(?:[/~]|[A-Za-z]:\\)').hasMatch(part)) {
+      break;
+    }
+    words++;
+    if (part.contains('/') || part.contains(r'\')) {
+      end = next;
+      words = 0;
+    }
+  }
+  return _spacedFileName.matchAsPrefix(text, end)?.end ?? end;
+}
+
+/// Keeps the names in [_plainPathNames] and the file's extension, and folds
+/// every other name into `...`.
+String _redactPath(String path) {
+  // A line and column, or the bracket closing a stack frame, stays as it is.
+  final suffix = RegExp(r'(?::\d+)*[)\].,;:]*$').firstMatch(path)!.group(0)!;
+  final body = path.substring(0, path.length - suffix.length);
+  final parts = body.split(RegExp(r'[/\\]'));
+  // A single name under the root is a route more often than a file.
+  if (parts.length <= 2 && parts.first.isEmpty) return path;
+  final kept = <String>[];
+  for (var i = 0; i < parts.length; i++) {
+    final part = parts[i];
+    final extension = i == parts.length - 1
+        ? RegExp(r'\.[A-Za-z0-9]{1,5}$').firstMatch(part)?.group(0)
+        : null;
+    if (part.isEmpty ||
+        _plainPathNames.contains(part.toLowerCase()) ||
+        (i == 0 && RegExp(r'^[A-Za-z]:$').hasMatch(part))) {
+      kept.add(part);
+    } else if (extension != null) {
+      kept.add('*$extension');
+    } else if (kept.isEmpty || kept.last != '...') {
+      kept.add('...');
+    }
+  }
+  return kept.join(body.contains('/') ? '/' : r'\') + suffix;
 }
 
 /// The errors the app caught, kept across launches so they can be reported.
@@ -304,6 +477,13 @@ class CrashReports {
   static String? _screen;
   static bool _seen = false;
   static bool _loaded = false;
+  static Timer? _pendingFlush;
+
+  /// How long an expected failure may wait to be written, so a storm of
+  /// them (every page of a chapter failing to load) is one write rather
+  /// than one synchronous, flushed write on the UI thread each.
+  @visibleForTesting
+  static const flushDelay = Duration(seconds: 1);
 
   /// The route the app is on, fed by [CrashRouteObserver].
   static set screen(String? value) => _screen = value;
@@ -320,8 +500,12 @@ class CrashReports {
   /// Loads what earlier runs recorded. Anything recorded before this runs is
   /// kept in memory and written out here, so an error during startup is not
   /// lost just because storage was not ready yet.
-  static Future<void> init(Directory? directory) {
-    final future = _init(directory);
+  ///
+  /// [legacyDirectory] is where earlier builds kept the file. It is read when
+  /// [directory] has none yet, so an upgrade keeps the history and what was
+  /// already reported, and it is left where it is.
+  static Future<void> init(Directory? directory, {Directory? legacyDirectory}) {
+    final future = _init(directory, legacyDirectory);
     _ready = future;
     return future;
   }
@@ -332,13 +516,33 @@ class CrashReports {
   static Future<void> get ready => _ready ?? Future.value();
   static Future<void>? _ready;
 
-  static Future<void> _init(Directory? directory) async {
+  static Future<void> _init(
+    Directory? directory,
+    Directory? legacyDirectory,
+  ) async {
     if (directory == null) return;
-    _file = File(p.join(directory.path, _fileName));
+    final file = File(p.join(directory.path, _fileName));
+    String? stored;
+    try {
+      // Nothing else creates it, and a write into a folder that is not there
+      // is lost without a word.
+      await directory.create(recursive: true);
+      if (await file.exists()) {
+        stored = await file.readAsString();
+      } else if (legacyDirectory != null) {
+        final legacy = File(p.join(legacyDirectory.path, _fileName));
+        if (await legacy.exists()) stored = await legacy.readAsString();
+      }
+    } catch (_) {}
+    // Only now, after the reads: an error recorded while they ran waits in
+    // [_pending]. With the file already set it was written over the history
+    // before that was read, then counted again from the file and from
+    // [_pending].
+    _file = file;
     _reports.clear();
     try {
-      if (await _file!.exists()) {
-        final decoded = jsonDecode(await _file!.readAsString());
+      if (stored != null) {
+        final decoded = jsonDecode(stored);
         // Earlier builds wrote a bare list. Read it rather than throwing the
         // reader's history away on upgrade.
         final entries = decoded is List
@@ -359,7 +563,8 @@ class CrashReports {
       // A corrupt file is not worth a crash inside the crash reporter.
       _reports.clear();
     }
-    _seen = _reports.isEmpty;
+    // A startup failure that waited is as new as one recorded after this.
+    _seen = _reports.isEmpty && !_pending.any(isReportableFailure);
     final hadPending = _pending.isNotEmpty;
     for (final report in _pending) {
       _recordOccurrence(_reports, report);
@@ -382,10 +587,14 @@ class CrashReports {
     String? screen,
   }) {
     try {
+      final raw = error.toString();
+      // A cooldown memo refuses to retry a URL whose actual failure was
+      // already recorded moments ago; recording it again only creates noise.
+      if (raw.contains('recently; not retried yet.')) return;
       final report = CrashReport(
         time: DateTime.now(),
         source: source,
-        error: redact(error.toString()),
+        error: redact(raw),
         stack: stack == null ? null : _trimStack(redact(stack.toString())),
         // A native crash is reported on the launch after it happened, so it
         // has to say where it was rather than where we are now.
@@ -395,9 +604,17 @@ class CrashReports {
       if (!_loaded) _recordOccurrence(_pending, report);
       // Kept for diagnostics, but only an app failure can raise a future
       // notice or be offered to the app's issue tracker.
-      if (isReportableFailure(report)) _seen = false;
+      final reportable = isReportableFailure(report);
+      if (reportable) _seen = false;
       _trim();
-      _flush();
+      // An app failure may be the last thing this process does: written now.
+      // Before [init] there is no file and [init] writes what waited; no
+      // timer then, which a widget test would also find still pending.
+      if (reportable) {
+        _flush();
+      } else if (_file != null) {
+        _pendingFlush ??= Timer(flushDelay, _flush);
+      }
     } catch (_) {}
   }
 
@@ -436,22 +653,42 @@ class CrashReports {
     _seen = false;
     _loaded = false;
     _ready = null;
+    _pendingFlush?.cancel();
+    _pendingFlush = null;
   }
 
   static void _trim() {
     if (_reports.length > _max) {
       _reports.removeRange(0, _reports.length - _max);
     }
+    // Capped too: when storage never resolves, [init] never empties it.
+    if (_pending.length > _max) {
+      _pending.removeRange(0, _pending.length - _max);
+    }
   }
+
+  static final _loopbackPortPattern = RegExp(
+    r'(https?://(?:127\.0\.0\.1|localhost|\[::1\])):\d+|'
+    r'(127\.0\.0\.1|localhost|\[::1\]):\d+',
+    caseSensitive: false,
+  );
+
+  /// Normalizes ephemeral extension-server loopback ports so repeated failures
+  /// across app restarts fold into a single entry rather than filling history.
+  static String _dedupeErrorKey(String error) => error.replaceAllMapped(
+    _loopbackPortPattern,
+    (m) => '${m.group(1) ?? m.group(2)}:<port>',
+  );
 
   /// Keeps the newest context for a repeated error without letting one noisy
   /// image or callback occupy the whole ten-entry history.
   static void _recordOccurrence(List<CrashReport> reports, CrashReport report) {
+    final reportKey = _dedupeErrorKey(report.error);
     final existingIndex = reports.indexWhere(
       (existing) =>
           existing.source == report.source &&
           existing.screen == report.screen &&
-          existing.error == report.error,
+          _dedupeErrorKey(existing.error) == reportKey,
     );
     if (existingIndex == -1) {
       reports.add(report);
@@ -472,6 +709,9 @@ class CrashReports {
   }
 
   static void _flush() {
+    // Whatever was waiting is part of this write.
+    _pendingFlush?.cancel();
+    _pendingFlush = null;
     final file = _file;
     if (file == null) return;
     try {

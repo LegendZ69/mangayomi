@@ -7,6 +7,7 @@ import 'package:mangayomi/modules/more/widgets/downloaded_only_widget.dart';
 import 'package:mangayomi/modules/more/widgets/incognito_mode_widget.dart';
 import 'package:mangayomi/modules/more/widgets/list_tile_widget.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/main_view/providers/tv_mode_provider.dart';
@@ -115,6 +116,37 @@ class MoreScreenState extends ConsumerState<MoreScreen> {
             ShioriSettingsGroup(
               title: l10n.group_app,
               children: [
+                if (isDesktop)
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final settings = ref
+                          .watch(koharuSettingsProvider)
+                          .asData
+                          ?.value;
+                      if (settings != null && !settings.enabled) {
+                        return const SizedBox.shrink();
+                      }
+                      final projects = ref
+                          .watch(koharuProjectsProvider)
+                          .asData
+                          ?.value;
+                      final appStatus = ref
+                          .watch(koharuAppStatusProvider)
+                          .asData
+                          ?.value;
+                      final subtitle = projects == null
+                          ? 'Translate, sync & read Koharu projects'
+                          : '${projects.length} projects • '
+                                '${projects.where((p) => p.hasAnyTranslation).length} translated'
+                                '${appStatus?.running == true ? " • Running" : ""}';
+                      return ListTileWidget(
+                        onTap: () => context.push('/koharu'),
+                        icon: Symbols.translate_rounded,
+                        title: 'Better Koharu GCP',
+                        subtitle: subtitle,
+                      );
+                    },
+                  ),
                 ListTileWidget(
                   onTap: () => context.push('/dataAndStorage'),
                   icon: Symbols.storage_rounded,

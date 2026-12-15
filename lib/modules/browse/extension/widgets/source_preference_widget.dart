@@ -26,10 +26,13 @@ class _SourcePreferenceWidgetState extends State<SourcePreferenceWidget> {
     setPreferenceSetting(preference, widget.source);
   }
 
+  // Every field comes from the extension and may be missing. One row that
+  // threw took the whole group down, so none of the settings could be reached.
   Widget _row(SourcePreference preference) {
+    final key = preference.key ?? '';
     if (preference.editTextPreference case final pref?) {
       return ShioriSettingRow(
-        title: pref.title!,
+        title: pref.title ?? key,
         subtitle: pref.summary,
         onTap: () async {
           final message = pref.dialogMessage ?? '';
@@ -37,7 +40,7 @@ class _SourcePreferenceWidgetState extends State<SourcePreferenceWidget> {
             context,
             title: (pref.dialogTitle?.isNotEmpty ?? false)
                 ? pref.dialogTitle!
-                : pref.title!,
+                : pref.title ?? key,
             message: message.isEmpty ? null : message,
             confirmLabel: context.l10n.ok,
             initialValue: pref.value ?? '',
@@ -49,7 +52,7 @@ class _SourcePreferenceWidgetState extends State<SourcePreferenceWidget> {
     }
     if (preference.checkBoxPreference case final pref?) {
       return ShioriSwitchRow(
-        title: pref.title!,
+        title: pref.title ?? key,
         subtitle: pref.summary,
         value: pref.value ?? false,
         onChanged: (v) => _save(preference, () => pref.value = v),
@@ -57,37 +60,55 @@ class _SourcePreferenceWidgetState extends State<SourcePreferenceWidget> {
     }
     if (preference.switchPreferenceCompat case final pref?) {
       return ShioriSwitchRow(
-        title: pref.title!,
+        title: pref.title ?? key,
         subtitle: pref.summary,
-        value: pref.value!,
+        value: pref.value ?? false,
         onChanged: (v) => _save(preference, () => pref.value = v),
       );
     }
     if (preference.listPreference case final pref?) {
+      final entries = pref.entries ?? const <String>[];
+      final index = pref.valueIndex ?? 0;
       return ShioriValueRow<int>(
-        title: pref.title!,
-        description: (pref.summary?.isNotEmpty ?? false) ? pref.summary : null,
-        value: pref.valueIndex!,
+        title: pref.title ?? key,
+        description: _listSummary(
+          pref.summary,
+          entries,
+          index >= 0 && index < entries.length ? entries[index] : '',
+        ),
+        value: pref.valueIndex ?? 0,
         options: [
-          for (final (i, entry) in pref.entries!.indexed)
+          for (final (i, entry) in (pref.entries ?? const <String>[]).indexed)
             ShioriChoice(i, entry),
         ],
         onChanged: (i) => _save(preference, () => pref.valueIndex = i),
       );
     }
     if (preference.multiSelectListPreference case final pref?) {
+      final entryValues = pref.entryValues ?? const <String>[];
+      final entries = pref.entries ?? const <String>[];
+      final selected = {...?pref.values};
       return ShioriSettingRow(
-        title: pref.title!,
-        subtitle: pref.summary,
+        title: pref.title ?? key,
+        // Not filled in by Android for a multi-select: "%s" would show as is.
+        subtitle: pref.summary?.replaceAll(
+          '%s',
+          [
+            for (final (i, entry) in entries.indexed)
+              if (i < entryValues.length && selected.contains(entryValues[i]))
+                entry,
+          ].join(', '),
+        ),
         onTap: () async {
           // Saved on confirm, so dismissing the sheet changes nothing.
           final picked = await showShioriMultiChoice<String>(
             context,
-            title: pref.title!,
-            selected: {...?pref.values},
+            title: pref.title ?? key,
+            selected: selected,
             options: [
-              for (final (i, entry) in pref.entries!.indexed)
-                ShioriChoice(pref.entryValues![i], entry),
+              // An entry without a value has nothing to save.
+              for (final (i, entry) in entries.indexed)
+                if (i < entryValues.length) ShioriChoice(entryValues[i], entry),
             ],
           );
           if (picked == null) return;
@@ -96,6 +117,23 @@ class _SourcePreferenceWidgetState extends State<SourcePreferenceWidget> {
       );
     }
     return const SizedBox.shrink();
+  }
+
+  /// What a list's summary adds under its value. A Mihon list's summary is
+  /// "%s", which Android fills in with the entry chosen when the preferences
+  /// were read: shown as it came, it kept naming that entry under a new
+  /// choice. "%s" is the value now, and a summary that is only an entry
+  /// says nothing the value doesn't.
+  static String? _listSummary(
+    String? summary,
+    List<String> entries,
+    String current,
+  ) {
+    if (summary == null || summary.isEmpty || entries.contains(summary)) {
+      return null;
+    }
+    final filled = summary.replaceAll('%s', current);
+    return filled == current ? null : filled;
   }
 
   @override

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flex_color_scheme/flex_color_scheme.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mangayomi/core/app_layers.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
@@ -39,6 +40,7 @@ void main() {
     WidgetTester tester,
     ValueNotifier<bool> obscured, {
     bool lockScreenStaysWhileObscured = true,
+    Widget app = const Text('app'),
   }) async {
     container = ProviderContainer(
       overrides: [appUnlockedStateProvider.overrideWith(_Locked.new)],
@@ -65,7 +67,7 @@ void main() {
                 final showLock =
                     locked && (lockScreenStaysWhileObscured || !isObscured);
                 return AppLayers(
-                  app: const Text('app'),
+                  app: app,
                   covers: [
                     if (showLock)
                       AppLockScreen(
@@ -141,5 +143,34 @@ void main() {
     expect(container.read(appUnlockedStateProvider), isFalse);
     expect(find.byType(AppLockScreen), findsOneWidget);
     expect(prompt.asked, 1);
+  });
+  testWidgets('the app under the lock is neither read out nor worked from '
+      'the keyboard', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final obscured = ValueNotifier(false);
+    addTearDown(obscured.dispose);
+    // A page of the app, its search field holding the focus.
+    await pump(
+      tester,
+      obscured,
+      app: const Scaffold(
+        body: Column(
+          children: [Text('secret title'), TextField(autofocus: true)],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.bySemanticsLabel('secret title'), findsNothing);
+    bool inLockScreen() =>
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorWidgetOfExactType<AppLockScreen>() !=
+        null;
+    expect(inLockScreen(), isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(inLockScreen(), isTrue);
+    semantics.dispose();
   });
 }

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/local_folders.dart';
+import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:shiori/shiori.dart';
 
 /// Shiori settings group displaying the status and path of extension server files.
@@ -62,14 +64,28 @@ class ExtensionServerStatusGroup extends StatelessWidget {
     bool exists,
   ) {
     final c = context.shiori.color;
+    final status = Icon(
+      exists ? Symbols.check_circle_rounded : Symbols.error_rounded,
+      fill: 1,
+      color: exists ? c.completed.foreground : c.offline.foreground,
+    );
     return ShioriSettingRow(
       title: label,
       subtitle: value.isEmpty ? context.l10n.not_configured : value,
-      trailing: Icon(
-        exists ? Symbols.check_circle_rounded : Symbols.error_rounded,
-        fill: 1,
-        color: exists ? c.completed.foreground : c.offline.foreground,
-      ),
+      // A file that is there can be shown where it lies, on the desktops.
+      trailing: exists && canRevealInFileManager
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: revealLabel(context.l10n),
+                  icon: const Icon(Symbols.folder_open_rounded),
+                  onPressed: () => revealLocalPath(value),
+                ),
+                status,
+              ],
+            )
+          : status,
     );
   }
 }

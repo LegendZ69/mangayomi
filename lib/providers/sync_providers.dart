@@ -14,11 +14,28 @@ class Synching extends _$Synching {
         SyncPreference(syncId: 1);
   }
 
-  void login(String server, String email, String authToken) {
+  /// Saves [preference], the row this provider holds with a change made to
+  /// it, and only then has the provider read the row again.
+  ///
+  /// The setters below used to save without waiting and invalidate at once.
+  /// save() only queues the write, so the next `state` read (the next setter,
+  /// or anything reading the provider) rebuilt from the row as it still was,
+  /// and saving that stale object undid the first change: turning sync off
+  /// and then zeroing the frequency left sync on. Until the write has landed
+  /// the provider keeps the object the change was made to, and calls made
+  /// back to back change that same object.
+  Future<void> _commit(SyncPreference preference) async {
+    await syncPreferenceRepository.save(preference);
+    ref.invalidateSelf();
+  }
+
+  Future<void> login(String server, String email, String authToken) {
     final fromHost =
         state.hostFingerprint != null ||
         state.server == SyncPreference.thisDeviceHost;
-    syncPreferenceRepository.save(
+    // What the host sent says nothing of what the server has.
+    if (fromHost) _startOver();
+    return _commit(
       state
         ..server = server
         ..email = email
@@ -26,15 +43,9 @@ class Synching extends _$Synching {
         ..hostFingerprint = null
         ..hostAddresses = null,
     );
-    // What the host sent says nothing of what the server has.
-    if (fromHost) _startOver();
-    ref.invalidateSelf();
   }
 
-  void logout() {
-    syncPreferenceRepository.save(state..authToken = null);
-    ref.invalidateSelf();
-  }
+  Future<void> logout() => _commit(state..authToken = null);
 
   /// Syncs from now on with the host at [server], whose certificate has
   /// [fingerprint], from the start: it has nothing this device sent yet.
@@ -102,27 +113,23 @@ class Synching extends _$Synching {
       ..lastSync = null;
   }
 
-  void setSince(int timestamp) {
-    syncPreferenceRepository.save(state..since = timestamp);
-    ref.invalidateSelf();
-  }
+  Future<void> setSince(int timestamp) => _commit(state..since = timestamp);
 
-  void setLastSync(int timestamp) {
-    syncPreferenceRepository.save(state..lastSync = timestamp);
-    ref.invalidateSelf();
-  }
+  Future<void> setLastSync(int timestamp) =>
+      _commit(state..lastSync = timestamp);
 
   /// Records a finished sync: `since` (the server's syncedAt watermark) and
   /// `lastSync` in ONE write, awaited before the provider is invalidated.
   ///
-  /// Calling setSince() then setLastSync() back to back loses `since`:
+  /// Calling setSince() then setLastSync() back to back lost `since` when
+  /// each invalidated without waiting for its write (see [_commit]):
   /// save() only queues the Isar write (DbWriteQueue runs it on a later
   /// microtask), and invalidateSelf() marks the provider dirty, so the very
   /// next `state` read in setLastSync() rebuilds synchronously from Isar
   /// (Riverpod flush()) and gets the row as it still is on disk - with the
   /// OLD since. That stale object is then saved with lastSync set, and its
   /// write lands after the first one, overwriting since with the old value.
-  /// Net effect: since never advances and every sync is a full sync.
+  /// Net effect: since never advanced and every sync was a full sync.
   Future<void> setSynced({required int since, required int lastSync}) async {
     await syncPreferenceRepository.save(
       state
@@ -132,20 +139,12 @@ class Synching extends _$Synching {
     ref.invalidateSelf();
   }
 
-  void setServer(String? server) {
-    syncPreferenceRepository.save(state..server = server);
-    ref.invalidateSelf();
-  }
+  Future<void> setServer(String? server) => _commit(state..server = server);
 
-  void setSyncOn(bool value) {
-    syncPreferenceRepository.save(state..syncOn = value);
-    ref.invalidateSelf();
-  }
+  Future<void> setSyncOn(bool value) => _commit(state..syncOn = value);
 
-  void setAutoSyncFrequency(int value) {
-    syncPreferenceRepository.save(state..autoSyncFrequency = value);
-    ref.invalidateSelf();
-  }
+  Future<void> setAutoSyncFrequency(int value) =>
+      _commit(state..autoSyncFrequency = value);
 
   List<ChangedPart> getAllChangedParts() => changedPartRepository.getAll();
 
@@ -188,6 +187,9 @@ class Synching extends _$Synching {
 
   Future<void> clearChangedParts(List<ActionType> actions, bool txn) =>
       changedPartRepository.clear(actions, txn);
+
+  Future<void> clearSentChangedParts(List<ChangedPart> sent) =>
+      changedPartRepository.clearSent(sent);
 
   void clearAllChangedParts(bool txn) => changedPartRepository.clearAll(txn);
 }

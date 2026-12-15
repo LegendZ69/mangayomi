@@ -50,6 +50,12 @@ mixin MainScreenLifecycleMixin<T extends ConsumerStatefulWidget>
       const Duration(minutes: 5),
       _onBackupTimerTick,
     );
+    // The periodic timer's first tick is five minutes away, so a backup that
+    // came due while the app was closed is also checked shortly after launch,
+    // once the first paint and the startup fetches are out of the way.
+    Future.delayed(const Duration(seconds: 30), () {
+      if (mounted) ref.read(checkAndBackupProvider);
+    });
 
     _rescheduleSyncTimer();
 

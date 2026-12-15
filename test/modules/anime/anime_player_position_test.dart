@@ -68,6 +68,33 @@ void main() {
     expect(saved?.duration, '1440000');
   });
 
+  test('a media that has not loaded keeps the resume position', () async {
+    final episode = Chapter(
+      mangaId: 1,
+      name: 'Episode 1',
+      isRead: false,
+      lastPageRead: '720000',
+    );
+    await database.writeTxn(() => database.chapters.put(episode));
+    final controller = container.read(
+      animeStreamControllerProvider(episode: episode).notifier,
+    );
+
+    controller.setCurrentPosition(Duration.zero, Duration.zero, save: true);
+    controller.setCurrentPosition(Duration.zero, null, save: true);
+    await Future<void>.delayed(Duration.zero);
+    expect((await database.chapters.get(episode.id!))?.lastPageRead, '720000');
+
+    // Back to the start of a loaded episode is a place like another.
+    controller.setCurrentPosition(
+      Duration.zero,
+      const Duration(minutes: 24),
+      save: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect((await database.chapters.get(episode.id!))?.lastPageRead, '0');
+  });
+
   test('completion marks the episode seen and updates history', () async {
     final manga = Manga(
       source: 'Source',

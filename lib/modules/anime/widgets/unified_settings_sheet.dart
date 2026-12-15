@@ -92,37 +92,45 @@ Future<T?> showUnifiedPlayerSettings<T>(
         ),
         child: child,
       ),
-      pageBuilder: (dialogContext, _, _) => Align(
-        alignment: AlignmentDirectional.centerEnd,
-        child: SizedBox(
-          width: width,
-          height: double.infinity,
-          child: Material(
-            color: dialogContext.shiori.color.ink1.withValues(
-              alpha: Alphas.chrome,
-            ),
-            borderRadius: const BorderRadiusDirectional.horizontal(
-              start: Radius.circular(ShioriShape.sheet),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: SafeArea(
-              left: false,
-              child: SettingsDrilldown(
-                title: title,
-                entries: entries,
-                initialIndex: initialIndex,
-                // The header's height off the panel's.
-                maxBodyHeight:
-                    MediaQuery.sizeOf(dialogContext).height -
-                    MediaQuery.paddingOf(dialogContext).vertical -
-                    ShioriSpace.s48 -
-                    ShioriSpace.s16,
-                onClose: () => Navigator.pop(dialogContext),
+      pageBuilder: (dialogContext, _, _) {
+        // The list ends above the keyboard, so the field being typed in
+        // scrolls into sight rather than under it. The panel itself keeps
+        // its height: shrinking it outran the list's own resizing, which
+        // overflowed while the keyboard came up.
+        final keyboard = MediaQuery.viewInsetsOf(dialogContext).bottom;
+        return Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: SizedBox(
+            width: width,
+            height: double.infinity,
+            child: Material(
+              color: dialogContext.shiori.color.ink1.withValues(
+                alpha: Alphas.chrome,
+              ),
+              borderRadius: const BorderRadiusDirectional.horizontal(
+                start: Radius.circular(ShioriShape.sheet),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SafeArea(
+                left: false,
+                child: SettingsDrilldown(
+                  title: title,
+                  entries: entries,
+                  initialIndex: initialIndex,
+                  // The header's height off the panel's.
+                  maxBodyHeight:
+                      MediaQuery.sizeOf(dialogContext).height -
+                      MediaQuery.paddingOf(dialogContext).vertical -
+                      keyboard -
+                      ShioriSpace.s48 -
+                      ShioriSpace.s16,
+                  onClose: () => Navigator.pop(dialogContext),
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
   return showModalBottomSheet<T>(
@@ -193,9 +201,7 @@ Future<void> showDesktopPlayerSettingsMenu(
     menuPadding: EdgeInsets.zero,
     constraints: const BoxConstraints(minWidth: 300, maxWidth: 360),
     items: [
-      PopupMenuItem<void>(
-        enabled: false,
-        padding: EdgeInsets.zero,
+      _SettingsMenuEntry(
         child: Builder(
           builder: (menuContext) => SettingsDrilldown(
             title: title,
@@ -213,4 +219,29 @@ Future<void> showDesktopPlayerSettingsMenu(
       ),
     ],
   );
+}
+
+/// The settings as the popup's only entry, shown as they are. A disabled
+/// [PopupMenuItem], which held them before, drew every icon in them at half
+/// opacity and merged the whole menu into one disabled node for a screen
+/// reader.
+class _SettingsMenuEntry extends PopupMenuEntry<void> {
+  const _SettingsMenuEntry({required this.child});
+
+  final Widget child;
+
+  // Only read to line up an initial value, which this menu has none of.
+  @override
+  double get height => 0;
+
+  @override
+  bool represents(void value) => false;
+
+  @override
+  State<_SettingsMenuEntry> createState() => _SettingsMenuEntryState();
+}
+
+class _SettingsMenuEntryState extends State<_SettingsMenuEntry> {
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

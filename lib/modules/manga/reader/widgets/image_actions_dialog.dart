@@ -1,17 +1,23 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/koharu/koharu_actions.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/utils/manga_cover_actions.dart';
+import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
 import 'package:mangayomi/modules/widgets/image_actions_sheet.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
 import 'package:mangayomi/utils/downloaded_page_file.dart';
 import 'package:mangayomi/utils/extensions/others.dart';
+import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:mangayomi/utils/share.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path/path.dart' as p;
@@ -39,9 +45,12 @@ class ImageActionsDialog {
     final imageBytes = await data.getImageBytes;
     if (imageBytes == null || !context.mounted) return;
 
-    final name = "${manga.name} $chapterName - ${data.pageIndex}".replaceAll(
-      RegExp(r'[^a-zA-Z0-9 .()\-\s]'),
-      '_',
+    // The page's own chapter: past the end of the one the reader opened on,
+    // the next chapter's pages follow in the same list.
+    final name = readerPageFileName(
+      manga.name,
+      data.chapter?.name ?? chapterName,
+      data.pageIndex,
     );
 
     showShioriSheet<void>(
@@ -55,7 +64,7 @@ class ImageActionsDialog {
   }
 }
 
-class _ImageActionsSheet extends StatelessWidget {
+class _ImageActionsSheet extends ConsumerWidget {
   final Uint8List imageBytes;
   final Manga manga;
   final String fileName;
@@ -67,11 +76,41 @@ class _ImageActionsSheet extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final koharuEnabled =
+        isDesktop &&
+        (ref.watch(koharuSettingsProvider).asData?.value.enabled ?? true);
     return ImageActionsSheet(
       onSetCover: _setAsCover,
       onShare: _shareImage,
       onSave: _saveImage,
+      footer: koharuEnabled
+          ? Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShioriSpace.s16,
+                0,
+                ShioriSpace.s16,
+                ShioriSpace.s16,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: ShioriButton.secondary(
+                  icon: Symbols.translate_rounded,
+                  label: 'Send Page to Better Koharu GCP',
+                  onPressed: () async {
+                    Navigator.pop(context);
+                    await sendSingleReaderPageToKoharu(
+                      context: context,
+                      ref: ref,
+                      manga: manga,
+                      pageLabel: fileName,
+                      imageBytes: imageBytes,
+                    );
+                  },
+                ),
+              ),
+            )
+          : null,
     );
   }
 
@@ -101,13 +140,62 @@ class _ImageActionsSheet extends StatelessWidget {
   }
 
   Future<void> _saveImage(BuildContext context) async {
-    final dir = await StorageProvider().getGalleryDirectory();
-    if (dir == null) return;
-    final ext = detectImageExtension(imageBytes);
+    try {
+      final dir = await StorageProvider().getGalleryDirectory();
+      if (dir == null) return;
+      final ext = detectImageExtension(imageBytes);
 
-    final file = File(p.join(dir.path, "$fileName$ext"));
-    await file.writeAsBytes(imageBytes, flush: true);
+      final file = File(p.join(dir.path, "$fileName$ext"));
+      await file.writeAsBytes(imageBytes, flush: true);
+    } catch (_) {
+      // No storage permission (the gallery folder could not be made): the
+      // write is where it shows.
+      if (context.mounted) {
+        botToast(
+          context.l10n.picture_save_failed,
+          tone: ShioriToastTone.error,
+          second: 3,
+        );
+      }
+      return;
+    }
 
     if (context.mounted) botToast(context.l10n.picture_saved, second: 3);
   }
+}
+
+/// The longest name a saved page gets, in UTF-8 bytes: file systems cap a
+/// name at 255 bytes, and this leaves room for the extension.
+const _maxPageNameBytes = 200;
+
+/// The file name (without extension) a page [pageIndex] of [chapterName] in
+/// the series [mangaName] is saved and shared under.
+///
+/// The names are whatever the source calls them: a long series and chapter
+/// title passed the limit on a name and the save threw, and mapping every
+/// character outside ASCII to `_` gave the chapters of a series in Japanese
+/// one name, so each save replaced the last.
+@visibleForTesting
+String readerPageFileName(
+  String? mangaName,
+  String? chapterName,
+  int? pageIndex,
+) {
+  final suffix = ' - $pageIndex';
+  final cleaned = '${mangaName ?? ''} ${chapterName ?? ''}'
+      .replaceForbiddenCharacters('_')
+      // Windows refuses a line break in a name.
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  final name = StringBuffer();
+  var bytes = utf8.encode(suffix).length;
+  // Whole code points, so a cut never splits a character; the page number
+  // is kept, as it tells the pages of a chapter apart.
+  for (final rune in cleaned.runes) {
+    final size = utf8.encode(String.fromCharCode(rune)).length;
+    if (bytes + size > _maxPageNameBytes) break;
+    bytes += size;
+    name.writeCharCode(rune);
+  }
+  return '${name.toString().trim()}$suffix'.trimLeft();
 }

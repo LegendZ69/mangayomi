@@ -192,6 +192,13 @@ class _ShioriFadeThroughStackState extends State<ShioriFadeThroughStack>
         _controller.forward(from: 0);
       }
     }
+    // The children can shrink, as Browse's do when a media type is hidden:
+    // the child being left may no longer exist, and there is nothing to fade
+    // from, so the switch ends at once.
+    if (_previous != null && _previous! >= widget.children.length) {
+      _previous = null;
+      _controller.value = 1;
+    }
   }
 
   @override

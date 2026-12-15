@@ -7,14 +7,33 @@ import 'package:mangayomi/utils/extensions/dom_extensions.dart';
 
 class JsDomSelector {
   late JavascriptRuntime runtime;
-  JsDomSelector(this.runtime);
+  JsDomSelector(
+    this.runtime, {
+    Document Function(String html) parseHtml = parse,
+  }) : _parse = parseHtml;
+  final Document Function(String html) _parse;
   final Map<int, Element?> _elements = {};
   int _elementKey = 0;
+
+  // The JS Document only carries its HTML, so every doc.selectFirst/select
+  // on it sends the whole page back; a detail parser makes a dozen such calls
+  // on one page, on the main isolate. Keep the last parse. Sharing it is safe:
+  // the bridge exposes nothing that mutates the tree.
+  String? _lastHtml;
+  Document? _lastDoc;
+  Document _docFor(String html) {
+    if (html != _lastHtml || _lastDoc == null) {
+      _lastDoc = _parse(html);
+      _lastHtml = html;
+    }
+    return _lastDoc!;
+  }
+
   void init() {
     runtime.onMessage('get_doc_element', (dynamic args) {
       final input = args[0];
       final type = args[1];
-      final doc = parse(input);
+      final doc = _docFor(input);
       final element = switch (type) {
         'body' => doc.body,
         'documentElement' => doc.documentElement,
@@ -28,7 +47,7 @@ class JsDomSelector {
     runtime.onMessage('get_doc_string', (dynamic args) {
       final input = args[0];
       final type = args[1];
-      final doc = parse(input);
+      final doc = _docFor(input);
       final res = switch (type) {
         'text' => doc.text,
         _ => doc.outerHtml,
@@ -57,7 +76,7 @@ class JsDomSelector {
       final input = args[0];
       final selector = args[1];
       _elementKey++;
-      _elements[_elementKey] = parse(input).selectFirst(selector);
+      _elements[_elementKey] = _docFor(input).selectFirst(selector);
       return _elementKey;
     });
     runtime.onMessage('ele_selectFirst', (dynamic args) {
@@ -87,7 +106,7 @@ class JsDomSelector {
     runtime.onMessage('doc_attr', (dynamic args) {
       final input = args[0];
       final attr = args[1];
-      return parse(input).attr(attr) ?? "";
+      return _docFor(input).attr(attr) ?? "";
     });
     runtime.onMessage('ele_has_attr', (dynamic args) {
       final attr = args[0];
@@ -97,12 +116,12 @@ class JsDomSelector {
     runtime.onMessage('doc_has_attr', (dynamic args) {
       final input = args[0];
       final attr = args[1];
-      return parse(input).hasAtr(attr);
+      return _docFor(input).hasAtr(attr);
     });
     runtime.onMessage('doc_xpath_first', (dynamic args) {
       final input = args[0];
       final xpath = args[1];
-      return parse(input).xpathFirst(xpath) ?? "";
+      return _docFor(input).xpathFirst(xpath) ?? "";
     });
     runtime.onMessage('ele_xpathFirst', (dynamic args) {
       final xpath = args[0];
@@ -113,7 +132,7 @@ class JsDomSelector {
     runtime.onMessage('doc_xpath', (dynamic args) {
       final input = args[0];
       final xpath = args[1];
-      return jsonEncode(parse(input).xpath(xpath));
+      return jsonEncode(_docFor(input).xpath(xpath));
     });
     runtime.onMessage('ele_xpath', (dynamic args) {
       final xpath = args[0];
@@ -124,7 +143,7 @@ class JsDomSelector {
       final input = args[0];
       final type = args[1];
       final name = args[2];
-      final doc = parse(input);
+      final doc = _docFor(input);
       final elements = switch (type) {
         'children' => doc.children,
         'getElementsByTagName' => doc.getElementsByTagName(name),
@@ -160,13 +179,13 @@ class JsDomSelector {
       final input = args[0];
       final id = args[1];
       _elementKey++;
-      _elements[_elementKey] = parse(input).getElementById(id);
+      _elements[_elementKey] = _docFor(input).getElementById(id);
       return _elementKey;
     });
     runtime.onMessage('doc_select', (dynamic args) {
       final input = args[0];
       final selector = args[1];
-      final elements = parse(input).select(selector);
+      final elements = _docFor(input).select(selector);
       List<int> elementKeys = [];
       for (var element in elements ?? []) {
         _elementKey++;
@@ -367,7 +386,7 @@ class Element {
     }
     xpath(xpath) {
         return JSON.parse(sendMessage(
-            "xpath",
+            "ele_xpath",
             JSON.stringify([xpath, this.key]))
         );
     }
@@ -379,7 +398,7 @@ class Element {
     }
     xpathFirst(xpath) {
         return sendMessage(
-            "xpathFirst",
+            "ele_xpathFirst",
             JSON.stringify([xpath, this.key])
         );
     }
@@ -402,7 +421,7 @@ class Element {
     hasAttr(attr) {
         return sendMessage(
             "ele_has_attr",
-            JSON.stringify([this.html, attr])
+            JSON.stringify([attr, this.key])
         );
     }
 }
@@ -410,6 +429,8 @@ class Element {
   }
 
   void dispose() {
+    _lastHtml = null;
+    _lastDoc = null;
     if (_elements.isEmpty) return;
     _elements.clear();
     _elementKey = 0;

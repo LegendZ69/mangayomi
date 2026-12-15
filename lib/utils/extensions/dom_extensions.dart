@@ -86,22 +86,29 @@ void _initPseudoSelector() {
     return matchesNth(index, a, b);
   }
 
+  // Both test the element itself: comparing it with the first match under
+  // its parent made :not keep nearly everything and :has accept elements
+  // that merely matched the argument.
   bool has(Element element, String? args) {
     if (args == null) return false;
-    final parent = element.parent;
-    final res = parent == null
-        ? false
-        : pseudom.parse(args).selectFirst(parent) == element;
-    return res ? res : pseudom.parse(args).selectFirst(element) != null;
+    // A match inside the element (or after it, for `+` and `~`).
+    return _select(pseudom.parse(args), element, first: true).isNotEmpty;
   }
 
   bool inot(Element element, String? args) {
     if (args == null) return false;
-    final parent = element.parent;
-    final res = parent == null
-        ? false
-        : pseudom.parse(args).selectFirst(parent) != element;
-    return res ? res : pseudom.parse(args).selectFirst(element) == null;
+    return !pseudom
+        .parse(args)
+        .groups
+        .any(
+          (group) => _matchesGroup(
+            element,
+            group.selectors,
+            group.selectors.length - 1,
+            null,
+            true,
+          ),
+        );
   }
 
   bool contains(Element element, String? args) {
@@ -287,12 +294,120 @@ String _fixSelector(String selector) {
   return selector.replaceAll(':not', ':inot');
 }
 
+/// The elements under [scope] that match [groups], in document order, as
+/// Jsoup, cheerio and querySelectorAll return them. pseudom only parses and
+/// matches here: its own walk stops descending at an element that matches,
+/// so matches nested in other matches (chapters inside a volume item) were
+/// lost, and `~` kept a single sibling. A group led by a sibling combinator
+/// (`+ li`, `~ li`) reaches the elements after [scope] instead.
+List<Element> _select(
+  pseudom.SelectorGroups groups,
+  Element scope, {
+  bool first = false,
+}) {
+  final result = <Element>[];
+  bool visit(Element element, bool underScope) {
+    if (groups.groups.any(
+      (group) => _matchesGroup(
+        element,
+        group.selectors,
+        group.selectors.length - 1,
+        scope,
+        underScope,
+      ),
+    )) {
+      result.add(element);
+      if (first) return true;
+    }
+    for (final child in element.children) {
+      if (visit(child, underScope)) return true;
+    }
+    return false;
+  }
+
+  for (final child in scope.children) {
+    if (visit(child, true)) return result;
+  }
+  if (groups.groups.any(
+    (group) => switch (group.selectors.first.combinator.name) {
+      'nextSibling' || 'subsequentSibling' => true,
+      _ => false,
+    },
+  )) {
+    for (
+      var sibling = scope.nextElementSibling;
+      sibling != null;
+      sibling = sibling.nextElementSibling
+    ) {
+      if (visit(sibling, false)) return result;
+    }
+  }
+  return result;
+}
+
+/// Whether [element] matches [selectors] up to [index], read right to left.
+/// With a [scope], the chain stays in the part of the tree [_select] walks
+/// ([scope]'s subtree when [underScope], else the siblings after it) and the
+/// leftmost compound must relate to [scope] by its combinator. Without one,
+/// as for `:not`, the rest of the chain may sit anywhere on the page.
+/// Combinators go by name: pseudom does not export SelectorCombinator.
+bool _matchesGroup(
+  Element element,
+  List<pseudom.Selector> selectors,
+  int index,
+  Element? scope,
+  bool underScope,
+) {
+  final selector = selectors[index];
+  if (!selector.matches(element)) return false;
+  if (index == 0) {
+    if (scope == null) return true;
+    return switch (selector.combinator.name) {
+      'child' => identical(element.parent, scope),
+      'nextSibling' => identical(element.previousElementSibling, scope),
+      'subsequentSibling' =>
+        !underScope && identical(element.parent, scope.parent),
+      _ => underScope, // descendant
+    };
+  }
+  bool rest(Element e) =>
+      _matchesGroup(e, selectors, index - 1, scope, underScope);
+  // Walking up or left ends at [scope] (or its parent, from a sibling after
+  // it): the elements there are not part of the scoped search.
+  bool outside(Element e) =>
+      scope != null && (identical(e, scope) || identical(e, scope.parent));
+  switch (selector.combinator.name) {
+    case 'child':
+      final parent = element.parent;
+      return parent != null && !outside(parent) && rest(parent);
+    case 'descendant':
+      for (var p = element.parent; p != null && !outside(p); p = p.parent) {
+        if (rest(p)) return true;
+      }
+      return false;
+    case 'nextSibling':
+      final previous = element.previousElementSibling;
+      return previous != null && !outside(previous) && rest(previous);
+    case 'subsequentSibling':
+      for (
+        var s = element.previousElementSibling;
+        s != null && !outside(s);
+        s = s.previousElementSibling
+      ) {
+        if (rest(s)) return true;
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
 extension DocumentExtension on Document? {
   List<Element>? select(String selector) {
     try {
       _initPseudoSelector();
       final dom = this?.documentElement;
-      return pseudom.parse(_fixSelector(selector)).select(dom!).toList();
+      return _select(pseudom.parse(_fixSelector(selector)), dom!);
     } catch (e) {
       return null;
     }
@@ -302,7 +417,11 @@ extension DocumentExtension on Document? {
     try {
       _initPseudoSelector();
       final dom = this?.documentElement;
-      return pseudom.parse(_fixSelector(selector)).selectFirst(dom!);
+      return _select(
+        pseudom.parse(_fixSelector(selector)),
+        dom!,
+        first: true,
+      ).firstOrNull;
     } catch (e) {
       return null;
     }
@@ -325,10 +444,9 @@ extension DocumentExtension on Document? {
     if (dom == null) return [];
     var htmlXPath = HtmlXPath.node(dom);
     var query = htmlXPath.query(xpath);
-    if (query.nodes.length > 1) {
-      return query.attrs.map((e) => e!.trim()).toList();
-    }
-    return [];
+    // Every value, a single match included; a node without the attribute
+    // has a null entry, which is left out.
+    return query.attrs.whereType<String>().map((e) => e.trim()).toList();
   }
 
   String? attr(String attribute) {
@@ -344,12 +462,9 @@ extension ElementtExtension on Element {
   List<Element>? select(String selector) {
     try {
       _initPseudoSelector();
-      return pseudom
-          .parse(_fixSelector(selector))
-          .select(
-            parent!.nodes.firstWhere((element) => element == this) as Element,
-          )
-          .toList();
+      // Searched from the element itself, which also works for one without
+      // a parent element (<html>, the root of a fragment).
+      return _select(pseudom.parse(_fixSelector(selector)), this);
     } catch (e) {
       return null;
     }
@@ -364,20 +479,17 @@ extension ElementtExtension on Element {
   List<String> xpath(String xpath) {
     var htmlXPath = HtmlXPath.node(this);
     var query = htmlXPath.query(xpath);
-    if (query.nodes.length > 1) {
-      return query.attrs.map((e) => e!.trim()).toList();
-    }
-    return [];
+    return query.attrs.whereType<String>().map((e) => e.trim()).toList();
   }
 
   Element? selectFirst(String selector) {
     try {
       _initPseudoSelector();
-      return pseudom
-          .parse(_fixSelector(selector))
-          .selectFirst(
-            parent!.nodes.firstWhere((element) => element == this) as Element,
-          );
+      return _select(
+        pseudom.parse(_fixSelector(selector)),
+        this,
+        first: true,
+      ).firstOrNull;
     } catch (e) {
       return null;
     }

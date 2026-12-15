@@ -6,7 +6,6 @@ import 'package:mangayomi/repositories/category_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/library/providers/library_state_provider.dart';
-import 'package:mangayomi/modules/library/widgets/list_tile_manga_category.dart';
 import 'package:mangayomi/modules/manga/detail/providers/state_providers.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/chapter_filter_list_tile_widget.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
@@ -31,6 +30,14 @@ void showCategorySelectionDialog({
   if (!isBulk && isFavorite) {
     categoryIds = List<int>.from(singleManga.categories ?? []);
   }
+  // In bulk a category is ticked when any of the entries is in it, and OK
+  // writes only the categories toggled: each entry keeps its others, hidden
+  // ones and those never scrolled to included. Writing the ticks themselves
+  // gave every entry the categories of all the others.
+  if (isBulk) {
+    categoryIds = {for (final m in bulkMangas) ...?m.categories}.toList();
+  }
+  final touched = <int, bool>{};
   showDialog(
     context: context,
     builder: (context) => StatefulBuilder(
@@ -62,42 +69,19 @@ void showCategorySelectionDialog({
                   itemBuilder: (context, index) {
                     final category = entries[index];
                     final isSelected = categoryIds.contains(category.id);
-                    if (!isBulk) {
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: ShioriSpace.s8),
-                        child: ListTileChapterFilter(
-                          label: category.name!,
-                          onTap: () {
-                            setState(() {
-                              isSelected
-                                  ? categoryIds.remove(category.id)
-                                  : categoryIds.add(category.id!);
-                            });
-                          },
-                          type: isSelected ? 1 : 0,
-                        ),
-                      );
-                    }
                     return Padding(
                       padding: const EdgeInsets.only(bottom: ShioriSpace.s8),
-                      child: ListTileMangaCategory(
-                        category: category,
-                        categoryIds: categoryIds,
-                        mangasList: bulkMangas,
+                      child: ListTileChapterFilter(
+                        label: category.name!,
                         onTap: () {
                           setState(() {
-                            if (isSelected) {
-                              categoryIds.remove(category.id);
-                            } else {
-                              categoryIds.add(category.id!);
-                            }
+                            final id = category.id!;
+                            final tick = !categoryIds.contains(id);
+                            tick ? categoryIds.add(id) : categoryIds.remove(id);
+                            touched[id] = tick;
                           });
                         },
-                        res: (res) {
-                          if (res.isNotEmpty && !isSelected) {
-                            categoryIds.add(category.id!);
-                          }
-                        },
+                        type: isSelected ? 1 : 0,
                       ),
                     );
                   },
@@ -136,7 +120,10 @@ void showCategorySelectionDialog({
                 final now = DateTime.now().millisecondsSinceEpoch;
                 for (var manga in bulkMangas) {
                   manga
-                    ..categories = categoryIds
+                    ..categories = applyCategoryToggles(
+                      manga.categories,
+                      touched,
+                    )
                     ..updatedAt = now;
                 }
                 mangaRepository.putAll(bulkMangas);
@@ -157,4 +144,18 @@ void showCategorySelectionDialog({
       ),
     ),
   );
+}
+
+/// [current] with each category of [touched] added (true) or removed
+/// (false), and every other one left as it was.
+List<int> applyCategoryToggles(List<int>? current, Map<int, bool> touched) {
+  final next = [...?current];
+  touched.forEach((id, tick) {
+    if (!tick) {
+      next.removeWhere((c) => c == id);
+    } else if (!next.contains(id)) {
+      next.add(id);
+    }
+  });
+  return next;
 }

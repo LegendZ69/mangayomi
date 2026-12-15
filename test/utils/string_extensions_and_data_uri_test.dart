@@ -29,6 +29,57 @@ void main() {
     });
   });
 
+  // Share and the TV's "Open in browser" glued the two parts together, which
+  // gave `https://site.commanga/slug` for a link stored without its slash.
+  group('sourcePageUrl', () {
+    test('puts one slash between the site and the path', () {
+      const expected = 'https://site.com/manga/slug';
+      expect(sourcePageUrl('https://site.com', '/manga/slug'), expected);
+      expect(sourcePageUrl('https://site.com/', '/manga/slug'), expected);
+      expect(sourcePageUrl('https://site.com', 'manga/slug'), expected);
+      expect(sourcePageUrl('https://site.com/', 'manga/slug'), expected);
+    });
+
+    test('takes the path of a full link', () {
+      expect(
+        sourcePageUrl('https://mirror.site.com', 'https://site.com/m/1?p=2'),
+        'https://mirror.site.com/m/1?p=2',
+      );
+    });
+
+    test('is null for a source without a base URL', () {
+      expect(sourcePageUrl(null, '/manga/slug'), isNull);
+      expect(sourcePageUrl('', '/manga/slug'), isNull);
+    });
+  });
+
+  group('StringExtensions.isMediaVideo', () {
+    test('torrent file names with URL-like characters are videos', () {
+      for (final name in [
+        'Is the Order a Rabbit? - 01.mkv',
+        'Show Episode #01.mp4',
+        '/Users/me/Anime/Show #2/ep1.mp4',
+        '[Group] Kaguya-sama wa Kokurasetai? - 01 [1080p].MKV',
+        'Re:Zero - 01.webm',
+      ]) {
+        expect(name.isMediaVideo(), isTrue, reason: name);
+      }
+    });
+
+    test('URLs with a query or fragment are still videos', () {
+      expect(
+        'https://cdn.example.com/v/ep1.mp4?token=abc'.isMediaVideo(),
+        isTrue,
+      );
+      expect('https://cdn.example.com/v/ep1.mp4#t=10'.isMediaVideo(), isTrue);
+    });
+
+    test('a name merely ending in an extension word is not', () {
+      expect('flashmp4'.isMediaVideo(), isFalse);
+      expect('https://cdn.example.com/v/page.html?x=1'.isMediaVideo(), isFalse);
+    });
+  });
+
   group('CustomExtendedNetworkImageProvider.tryDecodeDataUri (Issue #953)', () {
     test('decodes valid base64 gif data URI', () {
       const uri =

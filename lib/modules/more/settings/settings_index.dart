@@ -1,4 +1,5 @@
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
+import 'package:mangayomi/utils/platform_utils.dart';
 
 /// One setting, or settings screen, that the search in Settings can find.
 class SettingsEntry {
@@ -697,6 +698,18 @@ final settingsIndex = <SettingsEntry>[
     route: '/playerMode',
   ),
   SettingsEntry(
+    title: (l) => l.remember_player_speed,
+    subtitle: (l) => l.remember_player_speed_subtitle,
+    section: (l) => l.player,
+    route: '/playerMode',
+  ),
+  SettingsEntry(
+    title: (l) => l.player_controls_hide_delay,
+    subtitle: null,
+    section: (l) => l.player,
+    route: '/playerMode',
+  ),
+  SettingsEntry(
     title: (l) => l.forceLandscapeModeSubtitle,
     subtitle: null,
     section: (l) => l.player,
@@ -877,6 +890,12 @@ final settingsIndex = <SettingsEntry>[
     route: '/downloads',
   ),
   SettingsEntry(
+    title: (l) => l.auto_add_local_series,
+    subtitle: (l) => l.auto_add_local_series_subtitle,
+    section: (l) => l.downloads,
+    route: '/downloads',
+  ),
+  SettingsEntry(
     title: (l) => l.name,
     subtitle: null,
     section: (l) => l.downloads,
@@ -1027,6 +1046,12 @@ final settingsIndex = <SettingsEntry>[
     route: '/dataAndStorage',
   ),
   SettingsEntry(
+    title: (l) => l.check_downloads,
+    subtitle: (l) => l.check_downloads_subtitle,
+    section: (l) => l.data_and_storage,
+    route: '/dataAndStorage',
+  ),
+  SettingsEntry(
     title: (l) => l.merge_manga_title,
     subtitle: (l) => l.merge_manga_subtitle,
     section: (l) => l.data_and_storage,
@@ -1098,6 +1123,21 @@ final settingsIndex = <SettingsEntry>[
     section: (l) => l.browse,
     route: '/browseS',
   ),
+  // The desktop server's own rows; a phone has no local process to show.
+  if (isDesktop) ...[
+    SettingsEntry(
+      title: (l) => l.runtime_status,
+      subtitle: null,
+      section: (l) => l.android_proxy_server_mihon,
+      route: '/extensionServer',
+    ),
+    SettingsEntry(
+      title: (l) => l.restart_server,
+      subtitle: (l) => l.stop_server,
+      section: (l) => l.android_proxy_server_mihon,
+      route: '/extensionServer',
+    ),
+  ],
   SettingsEntry(
     title: (l) => l.security,
     subtitle: null,
@@ -1128,4 +1168,56 @@ final settingsIndex = <SettingsEntry>[
     section: (l) => l.security,
     route: '/security',
   ),
+  SettingsEntry(
+    title: (l) => l.check_for_app_updates,
+    subtitle: null,
+    section: (l) => l.about,
+    route: '/about',
+  ),
+  SettingsEntry(
+    title: (l) => l.update_repository,
+    subtitle: null,
+    section: (l) => l.about,
+    route: '/about',
+  ),
+  SettingsEntry(
+    title: (l) => l.update_branch,
+    subtitle: null,
+    section: (l) => l.about,
+    route: '/about',
+  ),
+  SettingsEntry(
+    title: (l) => l.update_channel,
+    subtitle: null,
+    section: (l) => l.about,
+    route: '/about',
+  ),
+  SettingsEntry(
+    title: (l) => l.check_for_latest_commit,
+    subtitle: null,
+    section: (l) => l.about,
+    route: '/about',
+  ),
+  SettingsEntry(
+    title: (l) => l.version_history,
+    subtitle: (l) => l.version_history_subtitle,
+    section: (l) => l.about,
+    route: '/versionHistory',
+  ),
+  if (isDesktop) ...[
+    SettingsEntry(
+      title: (_) => 'Better Koharu GCP',
+      subtitle: (_) =>
+          'Configure Koharu project bridge, translated output destination, and library badges',
+      section: (_) => 'Better Koharu GCP',
+      route: '/koharuSettings',
+    ),
+    SettingsEntry(
+      title: (_) => 'Koharu Projects Hub',
+      subtitle: (_) =>
+          'Browse, read, and sync Better Koharu GCP translation projects',
+      section: (_) => 'Better Koharu GCP',
+      route: '/koharu',
+    ),
+  ],
 ];

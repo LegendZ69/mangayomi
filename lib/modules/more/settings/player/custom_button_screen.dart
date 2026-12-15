@@ -90,21 +90,19 @@ class _CustomButtonScreenState extends ConsumerState<CustomButtonScreen> {
                 ),
               );
             },
+            // onReorderItem already accounts for the item being lifted out at
+            // oldIndex, so newIndex arrives adjusted. Every button is
+            // numbered again rather than positions swapped: a button added
+            // after a delete can share its pos with another, and swapping
+            // equal values moved nothing.
             onReorderItem: (oldIndex, newIndex) async {
-              if (oldIndex < newIndex) {
-                final draggedItemPos = data[oldIndex].pos;
-                for (var i = oldIndex; i < newIndex - 1; i++) {
-                  data[i].pos = data[i + 1].pos;
-                }
-                data[newIndex - 1].pos = draggedItemPos;
-              } else {
-                final draggedItemPos = data[oldIndex].pos;
-                for (var i = oldIndex; i > newIndex; i--) {
-                  data[i].pos = data[i - 1].pos;
-                }
-                data[newIndex].pos = draggedItemPos;
+              final list = [...data];
+              final moved = list.removeAt(oldIndex);
+              list.insert(newIndex, moved);
+              for (var i = 0; i < list.length; i++) {
+                list[i].pos = i;
               }
-              await customButtonRepository.putAll(data);
+              await customButtonRepository.putAll(list);
             },
           );
         },

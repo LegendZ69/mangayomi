@@ -318,7 +318,15 @@ impl PageContent {
             1 => PageContent::Text(r.read_string()?),
             2 => {
                 let image_ref = r.read_i32()?;
-                let image_data = store.as_bytes(image_ref);
+                // `canvas.new_image` stores a decoded image, and measuring or
+                // drawing fetched bytes decodes them in place: those reach
+                // Dart as PNG, or the page would have nothing to show.
+                let image_data = match store.get(image_ref) {
+                    Some(StoredValue::Image(img)) | Some(StoredValue::CanvasContext(img)) => {
+                        super::host_canvas::encode_png(img)
+                    }
+                    _ => store.as_bytes(image_ref),
+                };
                 PageContent::Image {
                     image_ref,
                     image_data,
@@ -929,3 +937,46 @@ impl std::fmt::Display for SourceError {
     }
 }
 impl std::error::Error for SourceError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+
+    fn image_page(desc: i32) -> Vec<u8> {
+        let mut w = PostcardWriter::new();
+        w.write_u8(2);
+        w.write_i32(desc);
+        w.write_option::<String>(&None, |w, s| w.write_string(s));
+        w.write_bool(false);
+        w.write_option::<String>(&None, |w, s| w.write_string(s));
+        w.into_bytes()
+    }
+
+    fn image_data(page: Page) -> Option<Vec<u8>> {
+        match page.content {
+            PageContent::Image { image_data, .. } => image_data,
+            other => panic!("not an image page: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_decoded_page_image_reaches_dart_as_png() {
+        let mut store = GlobalStore::new();
+        let desc = store.store(StoredValue::Image(RgbaImage::new(2, 3)));
+        let bytes = image_page(desc);
+        let page = Page::from_postcard(&mut PostcardReader::new(&bytes), &store).unwrap();
+        let png = image_data(page).expect("image data");
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2, 3));
+    }
+
+    #[test]
+    fn fetched_page_image_bytes_pass_through() {
+        let mut store = GlobalStore::new();
+        let desc = store.store(StoredValue::Bytes(vec![1, 2, 3]));
+        let bytes = image_page(desc);
+        let page = Page::from_postcard(&mut PostcardReader::new(&bytes), &store).unwrap();
+        assert_eq!(image_data(page), Some(vec![1, 2, 3]));
+    }
+}

@@ -3,7 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -120,6 +123,80 @@ func TestIsAllowedOriginOnlyAcceptsLocalOrigins(t *testing.T) {
 	}
 	if isAllowedOrigin("https://example.com") {
 		t.Fatal("expected remote origin to be rejected")
+	}
+	if !isAllowedOrigin("") {
+		t.Fatal("expected a request without Origin (the app itself) to be allowed")
+	}
+	if isAllowedOrigin("null") {
+		t.Fatal("expected the opaque null origin to be rejected")
+	}
+}
+
+func TestCORSDoesNotEchoNullOrigin(t *testing.T) {
+	handler := configureCORS().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("GET", "/torrent/torrents", nil)
+	request.Header.Set("Origin", "null")
+
+	handler.ServeHTTP(recorder, request)
+
+	if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected no Access-Control-Allow-Origin, got %q", got)
+	}
+}
+
+func TestIsAllowedHostRejectsRebindingNames(t *testing.T) {
+	for _, host := range []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080", "127.0.0.1", ""} {
+		if !isAllowedHost(host) {
+			t.Fatalf("expected host %q to be allowed", host)
+		}
+	}
+	for _, host := range []string{"evil.example:8080", "evil.example", "localhost.evil.example:8080"} {
+		if isAllowedHost(host) {
+			t.Fatalf("expected host %q to be rejected", host)
+		}
+	}
+}
+
+func TestLoopbackHostOnlyBlocksForeignHost(t *testing.T) {
+	called := false
+	handler := loopbackHostOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	}))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("GET", "http://evil.example:8080/torrent/torrents", nil)
+
+	handler.ServeHTTP(recorder, request)
+
+	if called || recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected HTTP 403 without reaching the handler, got %d (called=%v)", recorder.Code, called)
+	}
+}
+
+func TestRemoveTorrentRejectsGet(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("GET", "/torrent/remove?infohash=0123456789abcdef0123456789abcdef01234567", nil)
+
+	removeTorrent(recorder, request)
+
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected HTTP 405, got %d", recorder.Code)
+	}
+}
+
+func TestPickResolverKeepsSystemWhenFallbackAlsoFails(t *testing.T) {
+	failing := func() *net.Resolver {
+		return &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				return nil, errors.New("offline")
+			},
+		}
+	}
+	system := failing()
+
+	if got := pickResolver(system, failing()); got != system {
+		t.Fatal("expected the system resolver to be kept when the fallback fails too")
 	}
 }
 

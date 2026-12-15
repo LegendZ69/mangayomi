@@ -59,4 +59,19 @@ void main() {
       expect(received, '$method {"action":"favorite"}');
     });
   }
+
+  test('a GET with a JSON content type sends no body', () async {
+    // It went out with the four bytes "null", which CDNs refuse on a GET.
+    await call('get("$url", {"Content-Type": "application/json"})');
+    expect(received, 'GET');
+  });
+
+  test('a form body with numbers is sent as strings', () async {
+    // The client's cast to Map<String, String> threw before sending.
+    await call(
+      'post("$url", {"Content-Type": "application/x-www-form-urlencoded"}, '
+      '{"page": 2, "all": true})',
+    );
+    expect(received, 'POST page=2&all=true');
+  });
 }

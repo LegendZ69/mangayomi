@@ -126,6 +126,12 @@ class _MangaWebViewState extends ConsumerState<MangaWebView> {
           windowHeight: (size.height - 180).round(),
         ),
       );
+      if (!mounted) {
+        // Closed while the window was being made: dispose() had nothing to
+        // close yet, and the window would open over a screen that is gone.
+        _desktopWebview!.close();
+        return;
+      }
       final navigation = _desktopWebview!.navigationState;
       navigation.addListener(() {
         if (!mounted) return;
@@ -137,22 +143,10 @@ class _MangaWebViewState extends ConsumerState<MangaWebView> {
         });
       });
 
+      final cookiePoll = DesktopCookiePoll(_desktopWebview!);
       _cookieTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
         try {
-          final cookieList = await _desktopWebview!.getAllCookies();
-          final ua =
-              (await _desktopWebview!.evaluateJavaScript("navigator.userAgent"))
-                  as String? ??
-              "";
-          final cookie = cookieList
-              .map((e) => "${e.name}=${e.value}")
-              .join(";");
-          await MClient.setCookie(widget.url, ua, null, cookie: cookie);
-          // location.href is the main frame's URL; the plugin's URL requests
-          // also include iframes (ads, captchas).
-          final url = await _desktopWebview!.evaluateJavaScript(
-            "location.href",
-          ) as String?;
+          final url = await cookiePoll.tick();
           if (mounted && url != null && url != 'about:blank' && url != _url) {
             setState(() => _url = url);
           }
@@ -404,24 +398,10 @@ class _MangaWebViewState extends ConsumerState<MangaWebView> {
                         });
                       },
                       shouldOverrideUrlLoading:
-                          (controller, navigationAction) async {
-                            var uri = navigationAction.request.url!;
-                            if (![
-                              "http",
-                              "https",
-                              "file",
-                              "chrome",
-                              "data",
-                              "javascript",
-                              "about",
-                            ].contains(uri.scheme)) {
-                              if (await canLaunchUrl(uri)) {
-                                await launchUrl(uri);
-                                return NavigationActionPolicy.CANCEL;
-                              }
-                            }
-                            return NavigationActionPolicy.ALLOW;
-                          },
+                          (controller, navigationAction) => handOffAppLink(
+                            context,
+                            navigationAction.request.url!,
+                          ),
                       onLoadStop: (controller, url) async {
                         if (mounted) {
                           setState(() {
@@ -513,24 +493,84 @@ class MyInAppBrowser extends InAppBrowser {
   }
 
   @override
-  Future<NavigationActionPolicy> shouldOverrideUrlLoading(
-    navigationAction,
-  ) async {
-    var uri = navigationAction.request.url!;
-    if (![
-      "http",
-      "https",
-      "file",
-      "chrome",
-      "data",
-      "javascript",
-      "about",
-    ].contains(uri.scheme)) {
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-        return NavigationActionPolicy.CANCEL;
-      }
+  Future<NavigationActionPolicy> shouldOverrideUrlLoading(navigationAction) =>
+      handOffAppLink(context, navigationAction.request.url!);
+}
+
+const _webSchemes = {
+  "http",
+  "https",
+  "file",
+  "chrome",
+  "data",
+  "javascript",
+  "about",
+};
+
+/// Whether the page may go to [uri]. A link for another app (mailto:, an
+/// app's own scheme, vnc:, smb:, search-ms:) is handed to the system only
+/// once the reader agrees: any page, or an ad on it, can navigate there on
+/// its own, and the system would open the app, or a remote share, at once.
+@visibleForTesting
+Future<NavigationActionPolicy> handOffAppLink(
+  BuildContext context,
+  Uri uri, {
+  Future<bool> Function(Uri) canLaunch = canLaunchUrl,
+  Future<bool> Function(Uri) launch = launchUrl,
+}) async {
+  if (_webSchemes.contains(uri.scheme)) return NavigationActionPolicy.ALLOW;
+  if (!await canLaunch(uri)) return NavigationActionPolicy.ALLOW;
+  if (!context.mounted) return NavigationActionPolicy.CANCEL;
+  final l10n = context.l10n;
+  final confirmed = await showShioriConfirm(
+    context,
+    title: l10n.webview_open_app_title,
+    message: uri.toString(),
+    confirmLabel: l10n.webview_open_app,
+  );
+  if (confirmed) await launch(uri);
+  return NavigationActionPolicy.CANCEL;
+}
+
+/// One tick of the Linux webview's cookie poll: saves the cookies of the page
+/// it is on under that page's host, and answers the page's URL.
+@visibleForTesting
+class DesktopCookiePoll {
+  DesktopCookiePoll(this.webview, {this.save = _saveCookie});
+
+  final Webview webview;
+  final Future<void> Function(String url, String ua, String cookie) save;
+
+  /// What was saved last, so that an unchanged page is not saved again each
+  /// second.
+  String? _saved;
+
+  static Future<void> _saveCookie(String url, String ua, String cookie) =>
+      MClient.setCookie(url, ua, null, cookie: cookie);
+
+  Future<String?> tick() async {
+    // location.href is the main frame's URL; the plugin's URL requests also
+    // include iframes (ads, captchas).
+    final url = await webview.evaluateJavaScript("location.href") as String?;
+    if (url == null) return null;
+    final page = Uri.tryParse(url);
+    if (page == null || !(page.isScheme('http') || page.isScheme('https'))) {
+      return url;
     }
-    return NavigationActionPolicy.ALLOW;
+    // The plugin answers the cookies of the page the webview is on: those of
+    // a redirect or a link followed belong to that site, not to the one first
+    // opened. Asked again after, in case the page moved on in between.
+    final cookieList = await webview.getAllCookies();
+    final now = await webview.evaluateJavaScript("location.href") as String?;
+    if (now != url) return now;
+    final ua =
+        (await webview.evaluateJavaScript("navigator.userAgent")) as String? ??
+        "";
+    final cookie = cookieList.map((e) => "${e.name}=${e.value}").join(";");
+    final saved = "${page.host}\n$ua\n$cookie";
+    if (saved == _saved) return url;
+    await save(url, ua, cookie);
+    _saved = saved;
+    return url;
   }
 }

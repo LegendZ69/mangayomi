@@ -345,11 +345,21 @@ class _MassMigrationRunnerScreenState
   }
 
   void _exitMassMigrationFlow() {
-    final navigator = Navigator.of(context);
-    var pops = 0;
-    while (navigator.canPop() && pops < 4) {
-      navigator.pop();
-      pops++;
-    }
+    // This screen, the destination and the preview are always the flow's.
+    // The source selection (the '/massMigration' route) only when it started
+    // there: Data and storage opens a missing source's preview directly, and
+    // a fourth pop closed the page the user came from.
+    var flowRoutes = 3;
+    var selectionChecked = false;
+    Navigator.of(context).popUntil((route) {
+      if (route.isFirst) return true;
+      if (flowRoutes > 0) {
+        flowRoutes--;
+        return false;
+      }
+      if (selectionChecked) return true;
+      selectionChecked = true;
+      return route.settings.name != 'massMigration';
+    });
   }
 }

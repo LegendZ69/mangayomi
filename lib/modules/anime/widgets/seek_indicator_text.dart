@@ -6,6 +6,13 @@ import 'package:media_kit_video/media_kit_video_controls/src/controls/extensions
 /// The "+10s" / "-10s" bubble shown while seeking by swipe or double tap.
 Widget seekIndicatorTextWidget(Duration duration, Duration currentPosition) {
   final swipeDuration = duration.inSeconds;
+  // No sign for a zero offset: a press on the timeline or a short swipe
+  // shows the bubble at 0, which read "-00:00".
+  final sign = swipeDuration > 0
+      ? '+'
+      : swipeDuration < 0
+      ? '-'
+      : '';
   return Builder(
     builder: (ctx) => PlayerOverlaySurface(
       padding: const EdgeInsets.symmetric(
@@ -13,9 +20,7 @@ Widget seekIndicatorTextWidget(Duration duration, Duration currentPosition) {
         vertical: ShioriSpace.s8,
       ),
       child: Text(
-        swipeDuration > 0
-            ? "+${Duration(seconds: swipeDuration).label()}"
-            : "-${Duration(seconds: swipeDuration).label()}",
+        "$sign${Duration(seconds: swipeDuration).label()}",
         style: TextStyle(fontSize: ctx.shiori.text.seriesTitle.fontSize),
       ),
     ),

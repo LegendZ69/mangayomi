@@ -17,11 +17,15 @@ Future<List<FileSystemEntity>> listLocalDirectory(
     try {
       final entries = await LocalDirectoryAccess.listDirectory(directory.path);
       if (entries != null) {
-        debugPrint(
-          '[LocalLibraryScanner] $logContext native iOS list: '
-          'path=${directory.path}, entries=${entries.length}, '
-          'preview=${entries.take(8).map((e) => '${e.type}:${p.basename(e.path)}').join(', ')}',
-        );
+        // One line per listed folder, with file names: debug builds only
+        // (debugPrint also prints in release).
+        if (kDebugMode) {
+          debugPrint(
+            '[LocalLibraryScanner] $logContext native iOS list: '
+            'path=${directory.path}, entries=${entries.length}, '
+            'preview=${entries.take(8).map((e) => '${e.type}:${p.basename(e.path)}').join(', ')}',
+          );
+        }
         return entries.map((entry) {
           if (entry.isDirectory) return Directory(entry.path);
           if (entry.isFile) return File(entry.path);

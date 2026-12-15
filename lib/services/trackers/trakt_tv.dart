@@ -382,6 +382,13 @@ class TraktTv extends _$TraktTv
                   ],
                 },
               ];
+        // Only what Trakt does not have yet: its history is a list of plays,
+        // and every episode posted again was one more play of it, each time
+        // progress moved.
+        seasonPayload = _withoutWatched(
+          seasonPayload,
+          await _getWatchedEpisodes(track.mediaId!, accessToken),
+        );
       }
 
       final historyUrl = Uri.parse(
@@ -405,38 +412,85 @@ class TraktTv extends _$TraktTv
                 },
               ],
             };
-      await _makePostRequest(historyUrl, accessToken, historyBody);
-    }
-
-    // 3. Sync rating if user set a score (1-10)
-    if (track.score != null && track.score! > 0) {
-      try {
-        final ratingsUrl = Uri.parse("$_baseApiUrl/sync/ratings")
-            .replace(queryParameters: {'clientId': _clientId});
-        final ratingsBody = isMovie
-            ? {
-                'movies': [
-                  {
-                    'rating': track.score,
-                    'ids': {'trakt': track.mediaId},
-                  },
-                ],
-              }
-            : {
-                'shows': [
-                  {
-                    'rating': track.score,
-                    'ids': {'trakt': track.mediaId},
-                  },
-                ],
-              };
-        await _makePostRequest(ratingsUrl, accessToken, ratingsBody);
-      } catch (e) {
-        AppLogger.log("Trakt sync rating error: $e");
+      // A movie already watched is not posted again either, as on a change
+      // of its score alone.
+      final alreadySent = isMovie
+          ? await _isMovieWatched(track.mediaId!, accessToken)
+          : seasonPayload.isEmpty;
+      if (!alreadySent) {
+        await _makePostRequest(historyUrl, accessToken, historyBody);
       }
     }
 
+    // 3. Sync rating if user set a score (1-10). A failure is not swallowed:
+    // the score shown would be one Trakt never got.
+    if (track.score != null && track.score! > 0) {
+      final ratingsUrl = Uri.parse("$_baseApiUrl/sync/ratings")
+          .replace(queryParameters: {'clientId': _clientId});
+      final ratingsBody = isMovie
+          ? {
+              'movies': [
+                {
+                  'rating': track.score,
+                  'ids': {'trakt': track.mediaId},
+                },
+              ],
+            }
+          : {
+              'shows': [
+                {
+                  'rating': track.score,
+                  'ids': {'trakt': track.mediaId},
+                },
+              ],
+            };
+      await _makePostRequest(ratingsUrl, accessToken, ratingsBody);
+    }
+
     return track;
+  }
+
+  /// The episodes of show [mediaId] Trakt has as watched, by season number.
+  Future<Map<int, Set<int>>> _getWatchedEpisodes(
+    int mediaId,
+    String accessToken,
+  ) async {
+    final url = Uri.parse('$_baseApiUrl/shows/$mediaId/progress/watched');
+    final result = _checked(await _makeGetRequest(url, accessToken));
+    final data = jsonDecode(result.body) as Map<String, dynamic>;
+    return {
+      for (final season in (data['seasons'] as List?) ?? const [])
+        season['number'] as int: {
+          for (final episode in (season['episodes'] as List?) ?? const [])
+            if (episode['completed'] == true) episode['number'] as int,
+        },
+    };
+  }
+
+  /// Whether movie [mediaId] is in the history already.
+  Future<bool> _isMovieWatched(int mediaId, String accessToken) async {
+    final url = Uri.parse('$_baseApiUrl/sync/history/movies/$mediaId')
+        .replace(queryParameters: {'limit': '1'});
+    final result = _checked(await _makeGetRequest(url, accessToken));
+    return (jsonDecode(result.body) as List?)?.isNotEmpty ?? false;
+  }
+
+  /// [seasons], a history payload, without the episodes in [watched] and
+  /// without the seasons that leaves empty.
+  static List<Map<String, dynamic>> _withoutWatched(
+    List<Map<String, dynamic>> seasons,
+    Map<int, Set<int>> watched,
+  ) {
+    final result = <Map<String, dynamic>>[];
+    for (final season in seasons) {
+      final seen = watched[season['number']] ?? const <int>{};
+      final episodes = [
+        for (final episode in season['episodes'] as List)
+          if (!seen.contains(episode['number'])) episode,
+      ];
+      if (episodes.isNotEmpty) result.add({...season, 'episodes': episodes});
+    }
+    return result;
   }
 
   /// Returns a list of (seasonNumber, episodeCount) pairs, excluding season 0 (specials).
@@ -497,9 +551,20 @@ class TraktTv extends _$TraktTv
   @override
   String get trackerName => "Trakt.tv";
 
+  // Saved under the account's stored name, before any other request: the
+  // refresh has spent the old refresh token, and a failed name lookup here
+  // lost the new one, logging the account out at the next refresh.
   @override
-  Future<void> saveRefreshedOAuth(OAuth oAuth) async =>
+  Future<void> saveRefreshedOAuth(OAuth oAuth) async {
+    final username = widgetRef.read(tracksProvider(syncId: syncId))?.username;
+    _saveOAuth(username ?? '', oAuth);
+    if (username != null) return;
+    try {
       _saveOAuth(await _getUserName(oAuth.accessToken!), oAuth);
+    } catch (e) {
+      AppLogger.log("Trakt username lookup error: $e");
+    }
+  }
 
   @override
   Future<OAuth?> refreshOAuth(OAuth oldOAuth) async {
@@ -585,7 +650,7 @@ class TraktTv extends _$TraktTv
     String accessToken,
     Object? body,
   ) async {
-    return await http.post(
+    Future<Response> post() => http.post(
       url,
       headers: {
         'Authorization': 'Bearer $accessToken',
@@ -595,6 +660,26 @@ class TraktTv extends _$TraktTv
       },
       body: jsonEncode(body),
     );
+    var response = await post();
+    // Trakt takes one write a second, so the rating sent right after the
+    // history is often refused: sent again once, after the wait it asks for.
+    if (response.statusCode == 429) {
+      final wait = int.tryParse(response.headers['retry-after'] ?? '') ?? 1;
+      await Future.delayed(Duration(seconds: wait.clamp(0, 30)));
+      response = await post();
+    }
+    return _checked(response);
+  }
+
+  /// [response], unless Trakt refused the request: unchecked, a revoked
+  /// token or the rate limit looked like a sync that went through.
+  static Response _checked(Response response) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception(
+        'Trakt answered ${response.statusCode} to ${response.request?.url.path}',
+      );
+    }
+    return response;
   }
 
   @override

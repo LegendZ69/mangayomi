@@ -132,6 +132,7 @@ Future<void> _checkDownload(
   final packingStarted = Completer<void>();
   var imageRequests = 0;
   var coverRequests = 0;
+  final pageRequestHeaders = <String, (String?, String?)>{};
   final image = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAI0lEQVR4nGP8//8/AymAiSTVDKMaiANMRKqDg1ENxACSQwkAVW0DHeN02ZEAAAAASUVORK5CYII=',
   );
@@ -143,6 +144,10 @@ Future<void> _checkDownload(
       await releaseCover.future;
     } else {
       imageRequests++;
+      pageRequestHeaders[request.uri.path] = (
+        request.headers.value('x-source'),
+        request.headers.value('x-page'),
+      );
       if (failPages) {
         request.response.statusCode = HttpStatus.internalServerError;
         await request.response.close();
@@ -217,14 +222,20 @@ Future<void> _checkDownload(
   addTearDown(() => DownloadIsolatePool.instance.dispose());
   final container = ProviderContainer(
     overrides: [
-      headersProvider.overrideWith((ref, args) => {}),
+      // Unmodifiable, as the real provider hands out its cached map.
+      headersProvider.overrideWith(
+        (ref, args) => Map.unmodifiable({'x-source': 'fixture'}),
+      ),
       scanLocalLibraryProvider.overrideWith((ref) async {}),
       getChapterPagesProvider.overrideWith(
         (ref, args) => GetChapterPagesModel(
           path: pagesDirectory,
           pageUrls: [
             for (var i = 0; i < 2; i++)
-              PageUrl('http://127.0.0.1:${server.port}/page/$i'),
+              PageUrl(
+                'http://127.0.0.1:${server.port}/page/$i',
+                headers: {'x-page': '$i'},
+              ),
           ],
           isLocaleList: [false, false],
           archiveImages: [null, null],
@@ -292,6 +303,12 @@ Future<void> _checkDownload(
     );
   } else {
     expect(imageRequests, 2 - cachedPages);
+  }
+  // Each page is fetched with the source's headers and its own, not the
+  // last page's.
+  for (final MapEntry(key: path, value: headers)
+      in pageRequestHeaders.entries) {
+    expect(headers, ('fixture', path.split('/').last), reason: path);
   }
   if (!holdPacking && !failPages) {
     final archive = ZipDecoder().decodeBytes(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:mangayomi/modules/widgets/error_state.dart';
 import 'package:shiori/shiori.dart';
@@ -37,6 +39,14 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
   /// Header GlobalKeys so clicking a calendar day scrolls to that date.
   final Map<DateTime, GlobalKey> _headerKeys = {};
 
+  final _scrollController = ScrollController();
+
+  /// The list [_upcoming] was computed from. It reads every series' latest
+  /// chapter, so it is computed again only for a new list from the stream,
+  /// not on each rebuild (a month paged, a day tapped).
+  List<Manga>? _upcomingSource;
+  _UpcomingData? _upcoming;
+
   @override
   void initState() {
     super.initState();
@@ -53,6 +63,12 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     }
     final now = DateTime.now();
     _selectedYearMonth = DateTime(now.year, now.month);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -87,17 +103,21 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
       ),
       body: data.when(
         data: (mangaList) {
-          final upcomingData = _buildUpcomingData(mangaList);
-          final items = upcomingData.items;
-          final events = upcomingData.events;
-
-          // Build header keys
-          _headerKeys.clear();
-          for (final date in upcomingData.headerIndexes.keys) {
-            _headerKeys[date] = GlobalKey();
+          if (!identical(mangaList, _upcomingSource)) {
+            _upcomingSource = mangaList;
+            _upcoming = _buildUpcomingData(mangaList);
+            // A date keeps its key, so its header is not remounted.
+            final keys = {
+              for (final date in _upcoming!.headerIndexes.keys)
+                date: _headerKeys[date] ?? GlobalKey(),
+            };
+            _headerKeys
+              ..clear()
+              ..addAll(keys);
           }
+          final upcomingData = _upcoming!;
 
-          return _buildContent(items, events);
+          return _buildContent(upcomingData.items, upcomingData.events);
         },
         error: (error, stackTrace) => ErrorState(
           message: l10n.calendar_no_data,
@@ -112,6 +132,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     final l10n = context.l10n;
 
     return CustomScrollView(
+      controller: _scrollController,
       slivers: [
         // Item type selector
         if (_visibleTypes.length > 1)
@@ -142,7 +163,7 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                 _selectedYearMonth = yearMonth;
               });
             },
-            onClickDay: (date) => _scrollToDate(date),
+            onClickDay: (date) => unawaited(_scrollToDate(date)),
           ),
         ),
 
@@ -181,15 +202,46 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     );
   }
 
-  /// Scrolls to the header for [date] using Scrollable.ensureVisible.
-  void _scrollToDate(DateTime date) {
-    final key = _headerKeys[date];
-    if (key?.currentContext != null) {
-      Scrollable.ensureVisible(
-        key!.currentContext!,
-        duration: ShioriMotion.enter,
-        curve: Curves.easeInOut,
-      );
+  /// Scrolls to the header for [date]. The list is built lazily, so a header
+  /// a few screens away has no context yet: the list is moved towards it a
+  /// screen at a time until it is built, then brought into view.
+  Future<void> _scrollToDate(DateTime date) async {
+    for (var step = 0; step < 200 && mounted; step++) {
+      // Read again each step: a new list from the stream may have come in.
+      final upcoming = _upcoming;
+      final target = upcoming?.headerIndexes[date];
+      if (upcoming == null || target == null) return;
+      final headerContext = _headerKeys[date]?.currentContext;
+      if (headerContext != null && headerContext.mounted) {
+        await Scrollable.ensureVisible(
+          headerContext,
+          duration: ShioriMotion.enter,
+          curve: Curves.easeInOut,
+        );
+        return;
+      }
+      if (!_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      // Headers are built in a run; one built before the target means it is
+      // further down. With none built, its share of the list says where.
+      final built = [
+        for (final MapEntry(key: day, value: index)
+            in upcoming.headerIndexes.entries)
+          if (_headerKeys[day]?.currentContext != null) index,
+      ];
+      final down = built.isNotEmpty
+          ? built.first < target
+          : target / upcoming.items.length * position.maxScrollExtent >
+                position.pixels;
+      final next =
+          (position.pixels +
+                  (down
+                      ? position.viewportDimension
+                      : -position.viewportDimension))
+              .clamp(position.minScrollExtent, position.maxScrollExtent);
+      if (next == position.pixels) return;
+      position.jumpTo(next);
+      await WidgetsBinding.instance.endOfFrame;
     }
   }
 

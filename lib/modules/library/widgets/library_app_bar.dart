@@ -5,13 +5,16 @@ import 'package:mangayomi/modules/widgets/collapsing_header.dart';
 import 'package:mangayomi/modules/main_view/nav_groups.dart';
 import 'package:mangayomi/modules/main_view/widgets/nav_group_switcher.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/library/library_screen.dart';
 import 'package:mangayomi/modules/library/providers/isar_providers.dart';
 import 'package:mangayomi/modules/library/providers/library_state_provider.dart';
+import 'package:mangayomi/modules/library/widgets/library_body.dart';
 import 'package:mangayomi/modules/library/widgets/library_dialogs.dart';
 import 'package:mangayomi/modules/library/widgets/library_settings_sheet.dart';
+import 'package:mangayomi/modules/library/widgets/local_scan_report_sheet.dart';
 import 'package:mangayomi/modules/library/widgets/search_text_form_field.dart';
 import 'package:mangayomi/modules/manga/detail/providers/state_providers.dart';
 import 'package:mangayomi/modules/widgets/error_text.dart';
@@ -24,6 +27,30 @@ import 'package:mangayomi/modules/manga/widgets/manga_image_card_widget.dart';
 import 'package:mangayomi/modules/widgets/tv_menu.dart';
 import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart';
 import 'package:shiori/shiori.dart';
+
+/// The series the library menu's first Update entry refreshes, out of
+/// [all], every series of this media: with category tabs ([isCategory]), the
+/// tab's, that is those of [categoryId] or, for null, the uncategorised ones;
+/// without tabs, all of them.
+List<Manga> libraryUpdateTargets(
+  List<Manga> all, {
+  required int? categoryId,
+  required bool isCategory,
+}) {
+  if (!isCategory) return all;
+  if (categoryId == null) {
+    return all
+        .where((m) => m.categories == null || m.categories!.isEmpty)
+        .toList();
+  }
+  return all.where((m) => m.categories?.contains(categoryId) ?? false).toList();
+}
+
+/// The series an update of the whole library refreshes: every one of this
+/// media but the local ones, which have no source to ask, as the Updates
+/// tab's Refresh takes them.
+List<Manga> wholeLibraryUpdateTargets(List<Manga> all) =>
+    all.where((m) => !(m.isLocalArchive ?? false)).toList();
 
 /// AppBar for the library screen.
 ///
@@ -40,6 +67,10 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
   final List<Manga> libraryEntries;
   final bool isCategory;
   final int? categoryId;
+
+  /// The name of the tab in view, with category tabs: what the menu's first
+  /// Update entry names. Null leaves the one entry for the whole library.
+  final String? categoryName;
   final Settings settings;
   final bool isSearch;
   final bool ignoreFiltersOnSearch;
@@ -63,6 +94,7 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
     required this.libraryEntries,
     required this.isCategory,
     required this.categoryId,
+    this.categoryName,
     required this.settings,
     required this.isSearch,
     required this.ignoreFiltersOnSearch,
@@ -77,6 +109,10 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
   @override
   Size get preferredSize => Size.fromHeight(AppBar().preferredSize.height);
 
+  /// Whether the menu offers to update the tab in view apart from the whole
+  /// library.
+  bool get _updatesCategory => isCategory && categoryName != null;
+
   /// The library menu actions, shared by the popup off-TV and the centred TV
   /// menu.
   void _onLibraryMenu(
@@ -84,8 +120,11 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
     WidgetRef ref,
     int value,
     AsyncValue<List<Manga>> manga,
+    AsyncValue<List<Manga>> allManga,
   ) {
     if (value == 0) {
+      // Not as a whole-library run: a category set to skip library updates
+      // can still be refreshed on purpose.
       manga.whenData((value) {
         updateLibrary(
           ref: ref,
@@ -94,26 +133,44 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
           itemType: itemType,
         );
       });
-    } else if (value == 1) {
-      manga.whenData((value) {
-        if (value.isEmpty) return;
-        final randomManga = (value.toList()..shuffle()).first;
-        pushToMangaReaderDetail(
+    } else if (value == 5) {
+      // What the Updates tab's Refresh does, categories set to skip library
+      // updates left out.
+      allManga.whenData((value) {
+        updateLibrary(
           ref: ref,
-          archiveId: randomManga.isLocalArchive ?? false
-              ? randomManga.id
-              : null,
           context: context,
-          lang: randomManga.lang ?? '',
-          mangaM: randomManga,
-          source: randomManga.source ?? '',
-          sourceId: randomManga.sourceId,
+          mangaList: wholeLibraryUpdateTargets(value),
+          itemType: itemType,
+          wholeLibrary: true,
         );
       });
+    } else if (value == 6) {
+      // The text as typed: global search reads it as one query.
+      context.push(
+        '/globalSearch',
+        extra: (textEditingController.text.trim(), itemType),
+      );
+    } else if (value == 1) {
+      // Among the entries on screen: one hidden by the search or a filter
+      // is not what the library offers.
+      if (entries.isEmpty) return;
+      final randomManga = (entries.toList()..shuffle()).first;
+      pushToMangaReaderDetail(
+        ref: ref,
+        archiveId: randomManga.isLocalArchive ?? false ? randomManga.id : null,
+        context: context,
+        lang: randomManga.lang ?? '',
+        mangaM: randomManga,
+        source: randomManga.source ?? '',
+        sourceId: randomManga.sourceId,
+      );
     } else if (value == 2) {
       showImportLocalDialog(context, itemType);
     } else if (value == 3 && itemType == ItemType.anime) {
       addTorrent(context);
+    } else if (value == 4) {
+      runLocalScanWithReport(ref);
     }
   }
 
@@ -124,33 +181,32 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
     final allMangaStream = ref.watch(
       getAllMangaStreamProvider(categoryId: null, itemType: itemType),
     );
-    final manga = allMangaStream.whenData((allMangas) {
-      if (categoryId == null && !isCategory) {
-        return allMangas;
-      }
-      if (categoryId == null) {
-        return allMangas
-            .where((m) => m.categories == null || m.categories!.isEmpty)
-            .toList();
-      }
-      return allMangas
-          .where((m) => m.categories?.contains(categoryId) ?? false)
-          .toList();
-    });
+    final manga = allMangaStream.whenData(
+      (allMangas) => libraryUpdateTargets(
+        allMangas,
+        categoryId: categoryId,
+        isCategory: isCategory,
+      ),
+    );
     final l10n = l10nLocalizations(context)!;
+    // Read on each build: the screen rebuilds the bar shortly after typing.
+    final hasQuery = isSearch && textEditingController.text.trim().isNotEmpty;
 
     if (isLongPressed) {
       return manga.when(
-        data: (data) => _SelectionAppBar(
+        data: (_) => _SelectionAppBar(
           itemType: itemType,
           mangaIdsList: mangaIdsList,
-          data: data,
           entries: entries,
+          settings: settings,
         ),
         error: (error, _) => ErrorText(error),
         loading: () => const ProgressCenter(),
       );
     }
+
+    void onMenu(int value) =>
+        _onLibraryMenu(context, ref, value, manga, allMangaStream);
 
     return AppBar(
       elevation: 0,
@@ -258,10 +314,16 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
           Builder(
             builder: (context) {
               final entries = <(String, int)>[
-                (context.l10n.update_library, 0),
+                if (hasQuery) (l10n.search_all_sources, 6),
+                if (_updatesCategory) ...[
+                  (l10n.update_category(categoryName!), 0),
+                  (l10n.update_library, 5),
+                ] else
+                  (context.l10n.update_library, 5),
                 (l10n.open_random_entry, 1),
                 (l10n.import, 2),
                 if (itemType == ItemType.anime) (l10n.torrent_stream, 3),
+                (l10n.rescan_local_folder, 4),
               ];
               return IconButton(
                 tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
@@ -273,7 +335,13 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
                     options: [for (final e in entries) TvMenuOption(e.$1)],
                   );
                   if (picked != null && context.mounted) {
-                    _onLibraryMenu(context, ref, entries[picked].$2, manga);
+                    _onLibraryMenu(
+                      context,
+                      ref,
+                      entries[picked].$2,
+                      manga,
+                      allMangaStream,
+                    );
                   }
                 },
               );
@@ -283,27 +351,52 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
           ShioriMenuButton(
             tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
             items: [
-              ShioriMenuItem(
-                label: l10n.update_library,
-                icon: Symbols.refresh_rounded,
-                onSelected: () => _onLibraryMenu(context, ref, 0, manga),
-              ),
+              // The library's search handed on to the sources.
+              if (hasQuery)
+                ShioriMenuItem(
+                  label: l10n.search_all_sources,
+                  icon: Symbols.travel_explore_rounded,
+                  onSelected: () => onMenu(6),
+                ),
+              if (_updatesCategory) ...[
+                ShioriMenuItem(
+                  label: l10n.update_category(categoryName!),
+                  icon: Symbols.refresh_rounded,
+                  onSelected: () => onMenu(0),
+                ),
+                ShioriMenuItem(
+                  label: l10n.update_library,
+                  icon: Symbols.sync_rounded,
+                  onSelected: () => onMenu(5),
+                ),
+              ] else
+                ShioriMenuItem(
+                  label: l10n.update_library,
+                  icon: Symbols.refresh_rounded,
+                  onSelected: () => onMenu(5),
+                ),
               ShioriMenuItem(
                 label: l10n.open_random_entry,
                 icon: Symbols.shuffle_rounded,
-                onSelected: () => _onLibraryMenu(context, ref, 1, manga),
+                onSelected: () => onMenu(1),
               ),
               ShioriMenuItem(
                 label: l10n.import,
                 icon: Symbols.file_open_rounded,
-                onSelected: () => _onLibraryMenu(context, ref, 2, manga),
+                onSelected: () => onMenu(2),
               ),
               if (itemType == ItemType.anime)
                 ShioriMenuItem(
                   label: l10n.torrent_stream,
                   icon: Symbols.podcasts_rounded,
-                  onSelected: () => _onLibraryMenu(context, ref, 3, manga),
+                  onSelected: () => onMenu(3),
                 ),
+              // Where the series it finds end up, so not only in Settings.
+              ShioriMenuItem(
+                label: l10n.rescan_local_folder,
+                icon: Symbols.folder_managed_rounded,
+                onSelected: () => onMenu(4),
+              ),
             ],
           ),
       ],
@@ -312,17 +405,21 @@ class LibraryAppBar extends ConsumerWidget implements PreferredSizeWidget {
 }
 
 /// AppBar shown when items are long-pressed for bulk selection.
+///
+/// Its actions work on [entries], what is on screen: run on the whole
+/// category, Select all picked up what the search or a filter hid, and the
+/// bulk actions then changed or removed those too.
 class _SelectionAppBar extends ConsumerWidget {
   final ItemType itemType;
   final Set<int> mangaIdsList;
-  final List<Manga> data;
   final List<Manga> entries;
+  final Settings settings;
 
   const _SelectionAppBar({
     required this.itemType,
     required this.mangaIdsList,
-    required this.data,
     required this.entries,
+    required this.settings,
   });
 
   @override
@@ -349,7 +446,7 @@ class _SelectionAppBar extends ConsumerWidget {
           IconButton(
             tooltip: MaterialLocalizations.of(context).selectAllButtonLabel,
             onPressed: () {
-              for (var manga in data) {
+              for (var manga in entries) {
                 ref.read(mangasListStateProvider.notifier).selectAll(manga);
               }
             },
@@ -358,17 +455,30 @@ class _SelectionAppBar extends ConsumerWidget {
           IconButton(
             tooltip: context.l10n.select_between,
             onPressed: () {
-              final start = entries.indexWhere(
+              // Between two covers as the grid shows them, reversed or not.
+              final sort = ref.read(
+                sortLibraryMangaStateProvider(
+                  itemType: itemType,
+                  settings: settings,
+                ),
+              );
+              final shown = libraryDisplayOrder(
+                entries,
+                reverse: sort.reverse ?? false,
+                sortType: sort.index ?? 0,
+                settings: settings,
+              );
+              final start = shown.indexWhere(
                 (manga) => mangaIdsList.contains(manga.id),
               );
-              final end = entries.lastIndexWhere(
+              final end = shown.lastIndexWhere(
                 (manga) => mangaIdsList.contains(manga.id),
               );
 
               if (start < 0 || end <= start) return;
 
               for (var i = start + 1; i < end; i++) {
-                final manga = entries[i];
+                final manga = shown[i];
                 if (!mangaIdsList.contains(manga.id)) {
                   ref.read(mangasListStateProvider.notifier).selectAll(manga);
                 }
@@ -379,15 +489,14 @@ class _SelectionAppBar extends ConsumerWidget {
           IconButton(
             tooltip: context.l10n.invert_selection,
             onPressed: () {
-              if (data.length == mangaIdsList.length) {
-                for (var manga in data) {
-                  ref.read(mangasListStateProvider.notifier).selectSome(manga);
-                }
+              for (var manga in entries) {
+                ref.read(mangasListStateProvider.notifier).selectSome(manga);
+              }
+              // Nothing left selected ends the selection. A count compared
+              // with the tab's missed the ids kept from another tab, and
+              // ended it with those still selected.
+              if (ref.read(mangasListStateProvider).isEmpty) {
                 ref.read(isLongPressedStateProvider.notifier).update(false);
-              } else {
-                for (var manga in data) {
-                  ref.read(mangasListStateProvider.notifier).selectSome(manga);
-                }
               }
             },
             icon: const Icon(Symbols.flip_to_back_rounded),

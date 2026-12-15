@@ -23,6 +23,19 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
   bool _isAuthenticating = false;
   late final l10n = context.l10n;
 
+  /// A focus scope of its own. The lock sits over the app rather than in a
+  /// route of it, so the Unlock button's autofocus was dropped, the app's
+  /// page already holding the focus: keys and Tab went on working the app
+  /// under the lock. In a new scope the autofocus applies, and traversal
+  /// stays inside it.
+  final _focusScope = FocusScopeNode(debugLabel: 'AppLockScreen');
+
+  @override
+  void dispose() {
+    _focusScope.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -59,45 +72,51 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      child: Scaffold(
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(ShioriSpace.s24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              spacing: ShioriSpace.s8,
-              children: [
-                Icon(
-                  Symbols.lock_rounded,
-                  fill: 1,
-                  size: context.shiori.scaled(72),
-                  color: context.shiori.color.accentInk,
-                ),
-                const SizedBox(height: ShioriSpace.s16),
-                Text(
-                  l10n.app_locked,
-                  textAlign: TextAlign.center,
-                  style: context.shiori.text.screenTitle.copyWith(
-                    color: context.shiori.color.fg,
+    // What the lock hides is not read out either: screen readers otherwise
+    // went on through the app beneath it.
+    return BlockSemantics(
+      child: FocusScope(
+        node: _focusScope,
+        child: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(ShioriSpace.s24),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                spacing: ShioriSpace.s8,
+                children: [
+                  Icon(
+                    Symbols.lock_rounded,
+                    fill: 1,
+                    size: context.shiori.scaled(72),
+                    color: context.shiori.color.accentInk,
                   ),
-                ),
-                Text(
-                  l10n.auth_unlock_msg,
-                  textAlign: TextAlign.center,
-                  style: context.shiori.text.body.copyWith(
-                    color: context.shiori.color.fgMuted,
+                  const SizedBox(height: ShioriSpace.s16),
+                  Text(
+                    l10n.app_locked,
+                    textAlign: TextAlign.center,
+                    style: context.shiori.text.screenTitle.copyWith(
+                      color: context.shiori.color.fg,
+                    ),
                   ),
-                ),
-                const SizedBox(height: ShioriSpace.s24),
-                ShioriButton(
-                  autofocus: true,
-                  icon: Symbols.fingerprint_rounded,
-                  label: _isAuthenticating ? l10n.authenticating : l10n.unlock,
-                  onPressed: _isAuthenticating ? null : _authenticate,
-                ),
-              ],
+                  Text(
+                    l10n.auth_unlock_msg,
+                    textAlign: TextAlign.center,
+                    style: context.shiori.text.body.copyWith(
+                      color: context.shiori.color.fgMuted,
+                    ),
+                  ),
+                  const SizedBox(height: ShioriSpace.s24),
+                  ShioriButton(
+                    autofocus: true,
+                    icon: Symbols.fingerprint_rounded,
+                    label: _isAuthenticating
+                        ? l10n.authenticating
+                        : l10n.unlock,
+                    onPressed: _isAuthenticating ? null : _authenticate,
+                  ),
+                ],
+              ),
             ),
           ),
         ),

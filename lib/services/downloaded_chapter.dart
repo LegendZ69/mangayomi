@@ -58,7 +58,12 @@ Future<List<Directory>> downloadedMangaDirectories(
     final folderPath = folder.path;
     if (folderPath == null || folderPath.isEmpty) continue;
     directories.add(
-      Directory(p.join(folderPath, mangaName.replaceForbiddenCharacters('_'))),
+      Directory(
+        p.join(
+          folderPath,
+          mangaName.replaceForbiddenCharacters('_').asFolderName,
+        ),
+      ),
     );
   }
   return directories;

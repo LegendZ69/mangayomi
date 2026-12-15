@@ -44,4 +44,22 @@ void main() {
     expect(sort.values.length, 1);
     expect(sort.state.index, 0);
   });
+
+  test('a number for an id does not drop the whole list', () {
+    // Jackson writes the extension's own filter class: `val id: Int` comes
+    // as a number, and the String it went into threw for the whole list.
+    final filters = filtersFromJson([
+      {'name': 'Action', 'state': false, 'id': 5},
+      {
+        'name': 'Drama',
+        'state': 0,
+        'id': 7,
+        'included': false,
+        'ignored': true,
+        'excluded': false,
+      },
+    ]);
+    expect((filters[0] as CheckBoxFilter).value, '5');
+    expect((filters[1] as TriStateFilter).value, '7');
+  });
 }

@@ -47,20 +47,24 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
   late final bool _showNSFW = ref.read(showNSFWStateProvider);
   final _fetchGate = FetchGate(3);
 
-  /// Every installed source for this item type, before the pinned-only and
-  /// NSFW settings are applied.
+  /// Every installed source for this item type, before the language switches
+  /// and the pinned-only and NSFW settings are applied.
   ///
-  /// Kept so an empty result can say which of the three reasons it is: none
-  /// installed, none pinned, or all of them hidden as NSFW. They need
-  /// different things done about them.
+  /// Kept so an empty result can say which of the reasons it is: none
+  /// installed, all in switched-off languages, none pinned, or all of them
+  /// hidden as NSFW. They need different things done about them.
   late final List<Source> _installedSources = sourceRepository
       .getAddedByItemType(widget.itemType);
 
   late final List<Source> sourceList = () {
-    final sources = ref.read(onlyIncludePinnedSourceStateProvider)
-        ? sourceRepository.getPinnedByItemType(widget.itemType)
-        : sourceRepository.getAddedByItemType(widget.itemType);
-    if (_showNSFW) return sources;
+    final sources =
+        (ref.read(onlyIncludePinnedSourceStateProvider)
+                ? sourceRepository.getPinnedByItemType(widget.itemType)
+                : sourceRepository.getAddedByItemType(widget.itemType))
+            // What the Sources tab lists: a source whose language was switched
+            // off, or a pinned one unticked in the filter, is not searched.
+            .where((e) => (e.isAdded ?? false) && (e.isActive ?? true));
+    if (_showNSFW) return sources.toList();
     return sources.where((e) => !(e.isNsfw ?? false)).toList();
   }();
 
@@ -73,21 +77,37 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
   @override
   void initState() {
     super.initState();
-    _textEditingController.text = widget.search ?? "";
+    // The preset is the first query, not a fallback: clearing the field
+    // goes back to Popular rather than to the preset's results.
+    _query = widget.search ?? "";
+    _textEditingController.text = _query;
   }
 
-  void _reportNothingToShow(Source source, String reason) {
+  void _setQuery(String query) {
+    if (query == _query) return;
+    // Rows are keyed by query, so changing it is enough to replace them. The
+    // group is the old query's, and its sources report again for the new one.
+    setState(() {
+      _query = query;
+      _nothingToShow.clear();
+    });
+  }
+
+  void _reportNothingToShow(Source source, String query, String reason) {
     final id = source.id;
     if (id == null || _nothingToShow[id] == reason) return;
     // Reported from the child's build, so defer the parent rebuild a frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() => _nothingToShow[id] = reason);
+      // A row of a query since replaced has nothing to say about this one.
+      if (mounted && query == _query) {
+        setState(() => _nothingToShow[id] = reason);
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final query = _query.isNotEmpty ? _query : widget.search ?? "";
+    final query = _query;
 
     return Scaffold(
       appBar: AppBar(
@@ -98,23 +118,10 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
             onPressed: () {
               Navigator.pop(context);
             },
-            onFieldSubmitted: (value) async {
-              if (!(_query == _textEditingController.text)) {
-                setState(() {
-                  _query = "";
-                });
-                // Yield a frame so the empty state is rendered before re-querying
-                await WidgetsBinding.instance.endOfFrame;
-                setState(() {
-                  _query = value;
-                });
-              }
-            },
+            onFieldSubmitted: _setQuery,
             onSuffixPressed: () {
               _textEditingController.clear();
-              setState(() {
-                _query = "";
-              });
+              _setQuery("");
             },
             controller: _textEditingController,
           ),
@@ -151,7 +158,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                       source: source,
                       fetchGate: _fetchGate,
                       onNothingToShow: (reason) =>
-                          _reportNothingToShow(source, reason),
+                          _reportNothingToShow(source, query, reason),
                     ),
                   _nothingToShowGroup(context),
                 ],
@@ -172,11 +179,16 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
 
     final (String message, String hint) = switch (noSourcesReason(
       installed: _installedSources.length,
+      switchedOff: _installedSources.where((e) => !(e.isActive ?? true)).length,
       pinnedOnly: pinnedOnly,
     )) {
       NoSourcesReason.noneInstalled => (
         l10n.global_search_no_sources(widget.itemType.localized(l10n)),
         l10n.global_search_no_sources_hint,
+      ),
+      NoSourcesReason.allSwitchedOff => (
+        l10n.global_search_all_switched_off,
+        l10n.global_search_all_switched_off_hint,
       ),
       NoSourcesReason.nonePinned => (
         l10n.global_search_only_pinned(_installedSources.length),
@@ -227,7 +239,7 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
               ListTile(
                 dense: true,
                 onTap: () {
-                  final q = _query.isNotEmpty ? _query : widget.search ?? "";
+                  final q = _query;
                   Navigator.push(
                     context,
                     createRoute(
@@ -307,7 +319,7 @@ class _SourceSearchScreenState extends ConsumerState<SourceSearchScreen> {
       // No query: same "Popular" request the source's own tab makes, so an
       // empty global search reads as a discovery feed rather than a blank
       // page, without inventing a heavier request just for this screen.
-      pages = widget.query.trim().isEmpty
+      final res = widget.query.trim().isEmpty
           ? await ref.read(
               getPopularProvider(source: widget.source, page: 1).future,
             )
@@ -318,6 +330,15 @@ class _SourceSearchScreenState extends ConsumerState<SourceSearchScreen> {
                 query: widget.query,
                 filterList: const [],
               ).future,
+            );
+      // Extensions pass entries through as scraped. One without a name has
+      // nothing to title its card with nor to open, so a source that only
+      // returned those joins the ones with nothing to show.
+      pages = res == null
+          ? null
+          : MPages(
+              list: res.list.where((m) => m.name != null).toList(),
+              hasNextPage: res.hasNextPage,
             );
       if (mounted) {
         setState(() {
@@ -474,6 +495,26 @@ class _MangaGlobalImageCardState extends ConsumerState<MangaGlobalImageCard>
     with AutomaticKeepAliveClientMixin<MangaGlobalImageCard> {
   bool _focused = false;
 
+  // Made once, not in build: a new stream on every rebuild (a focus change,
+  // a source joining the no-results group) re-ran this scan of the library
+  // and redrew a local cover from fresh bytes, so it flickered.
+  late Stream<List<Manga>> _favorites = _watchFavorites();
+
+  Stream<List<Manga>> _watchFavorites() =>
+      mangaRepository.watchFavoritesByItemTypeAndName(
+        widget.source.itemType,
+        widget.manga.name,
+      );
+
+  @override
+  void didUpdateWidget(MangaGlobalImageCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.manga.name != widget.manga.name ||
+        oldWidget.source.itemType != widget.source.itemType) {
+      _favorites = _watchFavorites();
+    }
+  }
+
   void _open() {
     pushToMangaReaderDetail(
       ref: ref,
@@ -566,11 +607,10 @@ class _MangaGlobalImageCardState extends ConsumerState<MangaGlobalImageCard>
           child: GestureDetector(
             onTap: _open,
             onLongPress: _quickAddToLibrary,
+            // The quick add for a mouse, which has no long press.
+            onSecondaryTap: _quickAddToLibrary,
             child: StreamBuilder(
-              stream: mangaRepository.watchFavoritesByItemTypeAndName(
-                widget.source.itemType,
-                getMangaDetail.name,
-              ),
+              stream: _favorites,
               builder: (context, snapshot) {
                 final favorites = snapshot.data ?? const <Manga>[];
                 final sameSource = favorites.where(
@@ -591,8 +631,20 @@ class _MangaGlobalImageCardState extends ConsumerState<MangaGlobalImageCard>
                           Builder(
                             builder: (context) {
                               if (hasData && matched.customCoverImage != null) {
-                                return Image.memory(
-                                  matched.customCoverImage as Uint8List,
+                                // The card's size and corners, as the network
+                                // cover below: unsized, a cover far from 2:3
+                                // pushed the title out of the row.
+                                return ClipRRect(
+                                  borderRadius: BorderRadius.circular(
+                                    ShioriShape.cover,
+                                  ),
+                                  child: Image.memory(
+                                    matched.customCoverImage as Uint8List,
+                                    width: _cardWidth,
+                                    height: _cardHeight,
+                                    fit: BoxFit.cover,
+                                    gaplessPlayback: true,
+                                  ),
                                 );
                               }
                               return ClipRRect(
@@ -662,13 +714,17 @@ class _MangaGlobalImageCardState extends ConsumerState<MangaGlobalImageCard>
 
 /// Why a global search has nothing to search.
 ///
-/// Only one of these means "install something". The other two are settings
+/// Only one of these means "install something". The others are settings
 /// that filtered every source out, and telling someone with ten sources that
 /// they have none is worse than saying nothing at all.
 enum NoSourcesReason {
   /// Nothing installed for this item type. The novel library on a device that
   /// only ever installed manga extensions, for instance.
   noneInstalled,
+
+  /// Sources exist, but every one is in a language switched off in the
+  /// sources filter, which hides them from the Sources tab as well.
+  allSwitchedOff,
 
   /// Sources exist, but "Only include pinned sources" is on and none of them
   /// are pinned.
@@ -679,15 +735,19 @@ enum NoSourcesReason {
   allNsfw,
 }
 
-/// Decides which of the three it is.
+/// Decides which of them it is.
 ///
 /// Called only once the searchable list is already known to be empty, so
-/// something removed every source and this works out what.
+/// something removed every source and this works out what. [switchedOff] is
+/// how many of the [installed] ones are in a language switched off.
 NoSourcesReason noSourcesReason({
   required int installed,
+  int switchedOff = 0,
   required bool pinnedOnly,
 }) {
   if (installed == 0) return NoSourcesReason.noneInstalled;
+  // Before the pinned check: pinning one would not bring it back.
+  if (switchedOff >= installed) return NoSourcesReason.allSwitchedOff;
   if (pinnedOnly) return NoSourcesReason.nonePinned;
   return NoSourcesReason.allNsfw;
 }

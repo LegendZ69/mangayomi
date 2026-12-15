@@ -56,15 +56,24 @@ class _TtsPlayerBarState extends ConsumerState<TtsPlayerBar> {
     final pitch = ref.read(ttsPitchStateProvider);
     final language = ref.read(ttsLanguageStateProvider);
 
-    await _tts.setSpeed(speed);
-    await _tts.setPitch(pitch);
-    if (language != null) {
-      await _tts.setLanguage(language);
-    }
+    try {
+      await _tts.setSpeed(speed);
+      await _tts.setPitch(pitch);
+      if (language != null) {
+        await _tts.setLanguage(language);
+      }
+      // Closed while the engine came up (first use is the slow one): there
+      // is no bar left to show, and none to stop what would be spoken.
+      if (!mounted) return;
 
-    final paragraphs = _tts.extractParagraphs(widget.htmlContent);
-    setState(() => _totalParagraphs = paragraphs.length);
-    await _tts.speak(widget.htmlContent);
+      final paragraphs = _tts.extractParagraphs(widget.htmlContent);
+      setState(() => _totalParagraphs = paragraphs.length);
+      await _tts.speak(widget.htmlContent);
+    } catch (_) {
+      // The engine would not come up or speak: the bar goes, rather than
+      // wait on a voice that is not coming.
+      if (mounted) widget.onClose();
+    }
   }
 
   @override

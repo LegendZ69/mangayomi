@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/services/local_folders.dart';
@@ -19,9 +20,18 @@ import 'package:path/path.dart' as path;
 class SubtitlesWidgetSearch extends ConsumerStatefulWidget {
   final Chapter chapter;
   final bool isLocal;
+
+  /// The three lookups, replaceable in tests.
+  final Future<List<ImdbTitle>> Function(String query) searchTitles;
+  final Future<List<ImdbEpisode>?> Function(String imdbId) searchEpisodes;
+  final Future<List<ImdbSubtitle>> Function(String id) searchSubtitles;
+
   const SubtitlesWidgetSearch({
     required this.chapter,
     required this.isLocal,
+    this.searchTitles = fetchImdbTitles,
+    this.searchEpisodes = fetchImdbEpisodes,
+    this.searchSubtitles = fetchImdbSubtitles,
     super.key,
   });
 
@@ -40,6 +50,13 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
   bool _isLoading = true;
   String? _errorMsg;
 
+  /// Counts the steps begun (a search, a level opened, Back), so that only
+  /// the latest one's answer is shown.
+  int _generation = 0;
+
+  /// What Retry runs again: the step that failed, not always the search.
+  late Future<void> Function() _retry = _search;
+
   @override
   initState() {
     super.initState();
@@ -48,41 +65,63 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
   }
 
   /// Runs [load] behind the loading state, and shows its failure if any.
-  Future<void> _run(Future<void> Function() load) async {
+  /// [load] answers how to show what it found, which is dropped when another
+  /// step began meanwhile: the field stays usable while a title loads, and
+  /// the old title's episodes, arriving late, covered the new results.
+  Future<void> _run(Future<VoidCallback> Function() load) async {
+    final generation = ++_generation;
+    _retry = () => _run(load);
     setState(() {
       _isLoading = true;
       _errorMsg = null;
     });
+    VoidCallback? show;
+    String? error;
     try {
-      await load();
+      show = await load();
     } catch (e) {
-      _errorMsg = e.toString();
+      error = e.toString();
     }
-    if (mounted) setState(() => _isLoading = false);
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      show?.call();
+      _errorMsg = error;
+      _isLoading = false;
+    });
   }
 
   /// Searches the titles again, from the field.
   Future<void> _search() => _run(() async {
     subtitles = null;
     episodes = null;
-    titles = await fetchImdbTitles(_controller.text.trim());
+    final found = await widget.searchTitles(_controller.text.trim());
+    return () => titles = found;
   });
 
   /// Goes down a level: a title's episodes (or its subtitles when it has
   /// none), an episode's subtitles.
   Future<void> _open(int index) => _run(() async {
     if (episodes != null) {
-      subtitles = await fetchImdbSubtitles(episodes![index].id);
-    } else {
-      episodes = await fetchImdbEpisodes(titles[index].id);
-      if (episodes == null || episodes!.isEmpty) {
-        subtitles = await fetchImdbSubtitles(titles[index].id);
-      }
+      final found = await widget.searchSubtitles(episodes![index].id);
+      return () => subtitles = found;
     }
+    final id = titles[index].id;
+    final found = await widget.searchEpisodes(id);
+    // A film: its subtitles at once, with no episode level, so that Back
+    // goes to the titles and not to an empty list.
+    final film = found == null || found.isEmpty;
+    final files = film ? await widget.searchSubtitles(id) : null;
+    return () {
+      episodes = film ? null : found;
+      subtitles = files;
+    };
   });
 
   /// Back up a level, to the episodes or the titles.
   void _back() => setState(() {
+    // What was still loading belongs to the level left.
+    _generation++;
+    _isLoading = false;
     _errorMsg = null;
     if (subtitles != null) {
       subtitles = null;
@@ -106,7 +145,7 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
     if (_isLoading) {
       body = const ShioriLoading();
     } else if (_errorMsg != null) {
-      body = ErrorState(detail: _errorMsg, onRetry: _search);
+      body = ErrorState(detail: _errorMsg, onRetry: () => _retry());
     } else if (count == 0) {
       body = ShioriEmptyState(
         icon: Symbols.search_off_rounded,
@@ -307,7 +346,7 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
       final subtitleFile = File(
         path.join(
           '${chapterDirectory.path}_subtitles',
-          '${subtitle.language}.srt',
+          '${subtitle.language ?? subtitle.id}.srt',
         ),
       );
       final client = MClient.httpClient(
@@ -316,18 +355,18 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
           tlsSettings: TlsSettings(verifyCertificates: false),
         ),
       );
-      await subtitleFile.create(recursive: true);
-      final response = await _withRetry(
-        () => client.get(Uri.parse(subtitle.url ?? '')),
+      final saved = await saveSubtitleFile(
+        () => _withRetry(() => client.get(Uri.parse(subtitle.url ?? ''))),
+        subtitleFile,
       );
-      if (response.statusCode != 200) {
+      if (!saved) {
         AppLogger.log(
           'Warning: Failed to download subtitle file: ${subtitle.language}',
         );
+        if (mounted) botToast(context.l10n.failed);
         return;
       }
       AppLogger.log('Subtitle file downloaded: ${subtitle.language}');
-      await subtitleFile.writeAsBytes(response.bodyBytes);
       if (mounted) {
         botToast(context.l10n.finished(""));
       }
@@ -355,6 +394,25 @@ class _SubtitlesWidgetSearchState extends ConsumerState<SubtitlesWidgetSearch> {
       }
     }
   }
+}
+
+/// Saves the subtitle file [get] answers to [file], and whether it did.
+/// Nothing is written unless a file came: every file of the episode's
+/// subtitle folder is listed as one of its tracks, and an empty one, left by
+/// a failed download, was listed (and could be picked) as a subtitle with
+/// no text.
+@visibleForTesting
+Future<bool> saveSubtitleFile(
+  Future<http.Response> Function() get,
+  File file,
+) async {
+  final response = await get();
+  if (response.statusCode != HttpStatus.ok || response.bodyBytes.isEmpty) {
+    return false;
+  }
+  await file.parent.create(recursive: true);
+  await file.writeAsBytes(response.bodyBytes, flush: true);
+  return true;
 }
 
 /// Opens the subtitle search for [chapter]; resolves to the subtitle

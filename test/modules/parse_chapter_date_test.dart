@@ -148,4 +148,133 @@ void main() {
       },
     );
   });
+
+  group('relative dates read the unit after the number', () {
+    // How far before now [text] was parsed, compared with [expected].
+    void expectAgo(String text, Duration expected) {
+      final parsed = int.parse(MBridge.parseChapterDate(text, '', '', (_) {}));
+      final ago = DateTime.now().millisecondsSinceEpoch - parsed;
+      expect(
+        (ago - expected.inMilliseconds).abs(),
+        lessThan(const Duration(minutes: 1).inMilliseconds),
+        reason: text,
+      );
+    }
+
+    test('full words are not taken for a one-letter unit inside them', () {
+      expectAgo('3 months ago', const Duration(days: 90));
+      expectAgo('1 month ago', const Duration(days: 30));
+      expectAgo('2 weeks ago', const Duration(days: 14));
+      expectAgo('2 years ago', const Duration(days: 730));
+      expectAgo('30 seconds ago', const Duration(seconds: 30));
+      expectAgo('hace 5 minutos', const Duration(minutes: 5));
+      expectAgo('hace 3 meses', const Duration(days: 90));
+      expectAgo('il y a 3 mois', const Duration(days: 90));
+      expectAgo('vor 2 Monaten', const Duration(days: 60));
+      expectAgo('3天前', const Duration(days: 3));
+    });
+
+    test('abbreviations still count', () {
+      expectAgo('5h ago', const Duration(hours: 5));
+      expectAgo('3d ago', const Duration(days: 3));
+      expectAgo('10 min ago', const Duration(minutes: 10));
+      expectAgo('2 hours ago', const Duration(hours: 2));
+    });
+  });
+
+  group('parseDates keeps one result per entry', () {
+    test('a missing date keeps its slot', () {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final results = MBridge.parseDates(
+        ['2024-01-05', '', null, '2024-01-07'],
+        'yyyy-MM-dd',
+        'en',
+      );
+      expect(results.length, 4);
+      expect(
+        int.parse(results[0]),
+        DateTime(2024, 1, 5).millisecondsSinceEpoch,
+      );
+      expect(
+        int.parse(results[3]),
+        DateTime(2024, 1, 7).millisecondsSinceEpoch,
+      );
+      expect(int.parse(results[1]), greaterThanOrEqualTo(now));
+      expect(int.parse(results[2]), greaterThanOrEqualTo(now));
+    });
+
+    test('an unparseable entry does not turn the later dates into now', () {
+      final results = MBridge.parseDates(
+        ['Jan 5, 2024', 'Hot', 'Jan 3, 2024', 'Jan 1, 2024'],
+        'MMM d, yyyy',
+        'en',
+      );
+      expect(
+        int.parse(results[0]),
+        DateTime(2024, 1, 5).millisecondsSinceEpoch,
+      );
+      expect(
+        int.parse(results[2]),
+        DateTime(2024, 1, 3).millisecondsSinceEpoch,
+      );
+      expect(
+        int.parse(results[3]),
+        DateTime(2024, 1, 1).millisecondsSinceEpoch,
+      );
+    });
+
+    test('a list of garbage scans the locales only once', () {
+      final watch = Stopwatch()..start();
+      final results = MBridge.parseDates(
+        List.generate(500, (i) => 'Hot $i'),
+        '',
+        '',
+      );
+      expect(results.length, 500);
+      // One locale scan takes a moment; 500 of them would take minutes.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 20)));
+    });
+  });
+
+  group('numeric dates are detected strictly', () {
+    int detect(String text) =>
+        int.parse(MBridge.parseChapterDate(text, '', '', (_) {}));
+
+    test('the field order that fits wins, not the first pattern', () {
+      expect(
+        detect('12-10-2023'),
+        DateTime(2023, 10, 12).millisecondsSinceEpoch,
+      );
+      expect(
+        detect('2023/10/12'),
+        DateTime(2023, 10, 12).millisecondsSinceEpoch,
+      );
+      expect(
+        detect('12/25/2023'),
+        DateTime(2023, 12, 25).millisecondsSinceEpoch,
+      );
+    });
+
+    test('a time after the date is kept', () {
+      expect(
+        detect('2024-01-05 10:22:11'),
+        DateTime(2024, 1, 5, 10, 22, 11).millisecondsSinceEpoch,
+      );
+    });
+
+    test('a time after a non-ISO date does not hide the date', () {
+      expect(
+        detect('05.01.2024 10:22'),
+        DateTime(2024, 1, 5).millisecondsSinceEpoch,
+      );
+      expect(
+        detect('31/12/2023 23:59'),
+        DateTime(2023, 12, 31).millisecondsSinceEpoch,
+      );
+      expect(
+        detect('2024/01/05 10:22'),
+        DateTime(2024, 1, 5).millisecondsSinceEpoch,
+      );
+    });
+  });
 }

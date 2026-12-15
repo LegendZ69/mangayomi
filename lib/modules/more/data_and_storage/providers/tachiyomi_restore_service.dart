@@ -337,8 +337,10 @@ class TachiyomiRestoreService {
       if (!merge) {
         downloadRepository.clearSync();
         updateRepository.clearSync();
+        // The series' tracks go with the series. The tracker logins are not
+        // the library's and this format has none to put back: they stay, as
+        // a Mangayomi backup without them leaves them.
         trackRepository.clearSync();
-        trackRepository.clearPreferencesSync();
       }
     });
     invalidateCommonRestoreState(ref);

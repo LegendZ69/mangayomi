@@ -602,8 +602,12 @@ class _WatchOrderScreenState extends State<WatchOrderScreen> {
             ? Border.all(color: context.shiori.color.accentInk, width: 3)
             : null,
         image: DecorationImage(
-          image: CustomExtendedNetworkImageProvider(toImgUrl(imageUrl ?? "")),
+          image: CustomExtendedNetworkImageProvider(
+            toImgUrl(imageUrl ?? ""),
+            timeLimit: const Duration(seconds: 20),
+          ),
           fit: BoxFit.cover,
+          onError: (_, _) {},
         ),
       ),
     );
@@ -729,6 +733,7 @@ class _WatchOrderScreenState extends State<WatchOrderScreen> {
                   image: DecorationImage(
                     image: imageProvider,
                     fit: BoxFit.cover,
+                    onError: (_, _) {},
                   ),
                 ),
               ),

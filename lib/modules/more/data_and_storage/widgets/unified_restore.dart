@@ -42,6 +42,13 @@ Future<bool> performRestore(BuildContext context, WidgetRef ref) async {
     final (hasServer, syncOn) = _syncState(ref);
 
     final backupType = peekBackupType(path);
+    // Before the overwrite warning, not after it: doRestore only says it is
+    // not supported, and true from here told the first-run screen a library
+    // had been restored.
+    if (backupType == BackupType.unknown) {
+      botToast("Unsupported or unrecognized backup file.");
+      return false;
+    }
     final isMihonFamily =
         backupType == BackupType.mihon ||
         backupType == BackupType.aniyomi ||

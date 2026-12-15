@@ -22,17 +22,20 @@ class NavGroupSwipe extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (!enabled || !isGroupedNavRoute(ref, route)) return child;
+    if (!isGroupedNavRoute(ref, route)) return child;
     final members = visibleGroupMembers(
       route,
       ref.watch(visibleNavDestinationsProvider),
     );
     final i = members.indexOf(route);
+    // Disabled by dropping the actions, not the detector: swapping the
+    // detector in and out would rebuild [child] from scratch, and the
+    // library's grid with it, back at the top.
     return SideSwipeDetector(
-      onNext: i >= 0 && i + 1 < members.length
+      onNext: enabled && i >= 0 && i + 1 < members.length
           ? () => context.go(members[i + 1])
           : null,
-      onPrevious: i > 0 ? () => context.go(members[i - 1]) : null,
+      onPrevious: enabled && i > 0 ? () => context.go(members[i - 1]) : null,
       child: child,
     );
   }

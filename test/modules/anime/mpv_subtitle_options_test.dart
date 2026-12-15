@@ -64,4 +64,12 @@ void main() {
     expect(options, containsPair('sub-pos', '100'));
     expect(options, containsPair('sub-font-size', '45'));
   });
+
+  test('a subtitle speed is read with a decimal point or comma', () {
+    expect(parseSubtitleSpeed('1.05'), 1.05);
+    expect(parseSubtitleSpeed('1,05'), 1.05);
+    expect(parseSubtitleSpeed(' 2 '), 2);
+    expect(parseSubtitleSpeed('abc'), isNull);
+    expect(parseSubtitleSpeed(''), isNull);
+  });
 }

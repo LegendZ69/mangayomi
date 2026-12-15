@@ -74,20 +74,7 @@ mixin AnimePlayerSettingsMixin<T extends riv.ConsumerStatefulWidget>
       isLocal: isLocalForTracks,
       localQualityLabel: firstVideoForTracks.quality,
       currentVideo: selectedVideoPrefs.value,
-      onSelect: (quality) {
-        selectedVideoPrefs.value = quality;
-        trackPlayer.stop();
-        if (quality.isLocal) {
-          if (isLocalForTracks) {
-            trackPlayer.setVideoTrack(quality.videoTrack!);
-          } else {
-            openMediaFromTrackSelection(quality);
-          }
-        } else {
-          openMediaFromTrackSelection(quality);
-        }
-        initSubtitleAndAudio = true;
-      },
+      onSelect: selectVideoQuality,
       onDone: () => _popSettings(context),
     );
   }

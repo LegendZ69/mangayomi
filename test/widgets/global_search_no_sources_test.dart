@@ -42,9 +42,22 @@ void main() {
     },
   );
 
+  test('every installed source is in a language switched off', () {
+    // Pinning one would not bring it back, so that is not the advice.
+    expect(
+      noSourcesReason(installed: 4, switchedOff: 4, pinnedOnly: true),
+      NoSourcesReason.allSwitchedOff,
+    );
+    expect(
+      noSourcesReason(installed: 4, switchedOff: 1, pinnedOnly: true),
+      NoSourcesReason.nonePinned,
+    );
+  });
+
   test('every reason is reachable, so none of the messages is dead', () {
     final reached = {
       noSourcesReason(installed: 0, pinnedOnly: false),
+      noSourcesReason(installed: 1, switchedOff: 1, pinnedOnly: false),
       noSourcesReason(installed: 1, pinnedOnly: true),
       noSourcesReason(installed: 1, pinnedOnly: false),
     };

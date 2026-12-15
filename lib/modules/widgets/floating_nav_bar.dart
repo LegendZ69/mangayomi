@@ -316,11 +316,24 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
     }
   }
 
+  /// The slot under [x], or the nearest one when [x] is in a gap or past an
+  /// end. Found by containment rather than by order: in a right-to-left
+  /// layout the first destination is the rightmost slot, so the slots do not
+  /// ascend with the index.
   int _slotAt(double x, double _) {
+    var nearest = 0;
+    var distance = double.infinity;
     for (var i = 0; i < widget.destinations.length; i++) {
-      if (x < _slotEnd(i)) return i;
+      final start = _slotStart(i);
+      final end = _slotEnd(i);
+      if (x >= start && x < end) return i;
+      final d = x < start ? start - x : x - end;
+      if (d < distance) {
+        distance = d;
+        nearest = i;
+      }
     }
-    return widget.destinations.length - 1;
+    return nearest;
   }
 
   void _flashTap() {
@@ -450,7 +463,8 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
     final eased = _reachAmount(index);
     final lead = eased * FloatingNavBar._reachLead;
     final trail = eased * FloatingNavBar._reachTrail;
-    final forward = target > index;
+    // On screen, not by index: right to left, a higher index lies leftwards.
+    final forward = toCentre > fromCentre;
     return forward
         ? (_lerp(fromLeft, toLeft, trail), _lerp(fromRight, toRight, lead))
         : (_lerp(fromLeft, toLeft, lead), _lerp(fromRight, toRight, trail));
@@ -644,12 +658,19 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
                     final width = fixedWidth ?? _barWidth;
                     if (!widget.showLabels) {
                       const gap = FloatingNavBar._pillSlotInset;
+                      // The Row below follows the reading direction, so right
+                      // to left the first item is drawn in the rightmost slot
+                      // and its pill has to be placed there too.
+                      final rtl =
+                          Directionality.of(context) == TextDirection.rtl;
+                      int at(int i) => rtl ? count - 1 - i : i;
                       _slotL = [
-                        for (var i = 0; i < count; i++) width / count * i + gap,
+                        for (var i = 0; i < count; i++)
+                          width / count * at(i) + gap,
                       ];
                       _slotR = [
-                        for (var i = 1; i <= count; i++)
-                          width / count * i - gap,
+                        for (var i = 0; i < count; i++)
+                          width / count * (at(i) + 1) - gap,
                       ];
                       _barWidth = width;
                       _slot = width / count;
@@ -781,11 +802,15 @@ class _FloatingNavBarState extends State<FloatingNavBar> {
                                         // the pill is clamped inwards at the ends
                                         // and the icon follows it. Labelled slots
                                         // are measured from the items themselves,
-                                        // so they already agree.
+                                        // so they already agree. Taken from the
+                                        // item's own slot centre, which right
+                                        // to left is not slot * (i + 0.5).
                                         nudge: widget.showLabels
                                             ? 0
                                             : _restingCentre(slot, width, i) -
-                                                  slot * (i + 0.5),
+                                                  (_slotStart(i) +
+                                                          _slotEnd(i)) /
+                                                      2,
                                         onTap: () {
                                           _flashTap();
                                           widget.onSelected(i);

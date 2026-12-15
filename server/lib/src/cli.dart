@@ -58,6 +58,10 @@ Future<int> runCli(List<String> args) async {
   } on CliError catch (error) {
     stderr.writeln('Error: ${error.message}');
     return 1;
+  } on AdminError catch (error) {
+    // The running server said no: a line, not a stack trace.
+    stderr.writeln('Error: ${error.message}');
+    return 1;
   }
 }
 
@@ -157,7 +161,8 @@ class _Serve extends _Command {
     final port = _port(args.option('port')!, 'port');
     final adminPort = _port(args.option('admin-port')!, 'admin-port');
     final advertise = [
-      for (final address in args.multiOption('advertise')) _advertised(address),
+      for (final address in args.multiOption('advertise'))
+        advertisedAddress(address),
     ];
     final log = Log(
       level: args.flag('verbose') ? LogLevel.fine : LogLevel.info,
@@ -173,6 +178,13 @@ class _Serve extends _Command {
     }
 
     await loadNativeLibrary();
+    try {
+      dir.restrictDatabase();
+    } on FileSystemException catch (error) {
+      // A volume without Unix modes (FAT, some shares) cannot do it, and
+      // the server ran there before: say so rather than refuse to start.
+      log.error('Could not make the database private to this user', error);
+    }
     final database = ServerDatabase.open(dir.databasePath);
     final SyncServer server;
     try {
@@ -248,22 +260,26 @@ class _Serve extends _Command {
     }
     return port;
   }
+}
 
-  static String _advertised(String address) {
-    final uri = Uri.tryParse(address);
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        !uri.hasPort ||
-        (uri.path.isNotEmpty && uri.path != '/')) {
-      throw UsageException(
-        '--advertise takes https://host:port, such as '
-            'https://sync.example.com:53319; got "$address".',
-        '',
-      );
-    }
-    return 'https://${uri.host}:${uri.port}';
+/// An `--advertise` value as it goes into pairing codes.
+String advertisedAddress(String address) {
+  final uri = Uri.tryParse(address);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      !uri.hasPort ||
+      (uri.path.isNotEmpty && uri.path != '/')) {
+    throw UsageException(
+      '--advertise takes https://host:port, such as '
+          'https://sync.example.com:53319; got "$address".',
+      '',
+    );
   }
+  // uri.host drops the brackets around an IPv6 address, which a URL needs
+  // to tell its colons from the port's.
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  return 'https://$host:${uri.port}';
 }
 
 class _Pair extends _Command {
@@ -325,11 +341,15 @@ class _Pair extends _Command {
         device['fingerprint'],
     };
     final asked = <String>{};
+    // A device paired before pairs again under the same fingerprint, so it
+    // is not new in the list: it counts once its request was accepted.
+    final accepted = <Object?>{};
     while (true) {
       await Future<void>.delayed(const Duration(milliseconds: 700));
       final status = await client.get('/status') as Map<String, dynamic>;
       for (final device in status['devices'] as List) {
-        if (!devicesBefore.contains(device['fingerprint'])) {
+        if (!devicesBefore.contains(device['fingerprint']) ||
+            accepted.contains(device['fingerprint'])) {
           stdout.writeln('Paired "${device['name']}". It can sync now.');
           return 0;
         }
@@ -338,8 +358,23 @@ class _Pair extends _Command {
         final id = request['id'] as String;
         if (!asked.add(id)) continue;
         final accept = argResults!.flag('yes') || _ask(request as Map);
-        await client.post('/pairing/$id/${accept ? 'accept' : 'refuse'}');
-        if (!accept) stdout.writeln('Denied. Still waiting for a device…');
+        try {
+          await client.post('/pairing/$id/${accept ? 'accept' : 'refuse'}');
+        } on AdminError catch (error) {
+          // The device gave up while the question was on screen.
+          if (error.status != 404) rethrow;
+          // Its request spent the code all the same: the check below ends
+          // the wait.
+          stdout.writeln('That device stopped waiting.');
+          continue;
+        }
+        if (accept) {
+          accepted.add(request['fingerprint']);
+        } else {
+          // The code was used by the device denied, so the check below ends
+          // the wait.
+          stdout.writeln('Denied.');
+        }
       }
       if (status['pairing'] == null && (status['pending'] as List).isEmpty) {
         stderr.writeln(
@@ -534,7 +569,24 @@ class _Backup extends _Command {
     if (target.existsSync()) throw CliError('${target.path} already exists.');
     final database = openDatabase();
     try {
-      database.backupTo(target.absolute.path);
+      // Made owner-only first: VACUUM INTO keeps the mode of the empty file
+      // it is given, and a file it makes itself is readable by everyone.
+      try {
+        target.createSync(exclusive: true);
+      } on FileSystemException catch (error) {
+        throw CliError(
+          'Could not write ${target.path}: '
+          '${error.osError?.message ?? error.message}',
+        );
+      }
+      try {
+        restrict(target.path);
+        database.backupTo(target.absolute.path);
+      } catch (_) {
+        // Only the file made just above, so no half backup is left behind.
+        target.deleteSync();
+        rethrow;
+      }
     } finally {
       database.close();
     }

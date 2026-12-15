@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:mangayomi/models/source.dart';
 
 /// Dart template used when generating a new local Dart extension.
@@ -289,21 +291,26 @@ TestSource main(MSource source) {
   return TestSource(source:source);
 }''';
 
+/// [value] as a JavaScript string literal. Pasted between quotes, a quote or a
+/// backslash typed into the form ended the literal early, and the new
+/// extension started with a syntax error.
+String _js(Object? value) => jsonEncode('$value');
+
 /// Generates a JavaScript extension boilerplate template for the given [source].
 String jsExtensionTemplate(Source source) =>
     '''
 const mangayomiSources = [{
-    "name": "${source.name}",
-    "lang": "${source.lang}",
-    "baseUrl": "${source.baseUrl}",
-    "apiUrl": "${source.apiUrl}",
-    "iconUrl": "${source.iconUrl}",
-    "typeSource": "${source.typeSource}",
+    "name": ${_js(source.name)},
+    "lang": ${_js(source.lang)},
+    "baseUrl": ${_js(source.baseUrl)},
+    "apiUrl": ${_js(source.apiUrl)},
+    "iconUrl": ${_js(source.iconUrl)},
+    "typeSource": ${_js(source.typeSource)},
     "itemType": ${source.itemType.index},
     "isNsfw": ${source.isNsfw},
-    "version": "${source.version}",
+    "version": ${_js(source.version)},
     "pkgPath": "",
-    "notes": "${source.notes}"
+    "notes": ${_js(source.notes)}
 }];
 
 // Every method returns plain data (objects, arrays, strings, numbers and

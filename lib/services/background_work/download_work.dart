@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:mangayomi/models/download.dart';
 import 'package:mangayomi/repositories/download_repository.dart';
 import 'package:mangayomi/services/background_work/background_work.dart';
+import 'package:mangayomi/services/background_work/foreground_service.dart';
 import 'package:mangayomi/services/download_manager/download_gate.dart';
 
 /// Keeps the background work notification in step with the downloads of this
@@ -18,6 +19,9 @@ class DownloadWork {
   StreamSubscription<List<Download>>? _progress;
 
   void start() {
+    // Only Android has the notification. Elsewhere every report would be
+    // dropped, after reading each scheduled record on the UI isolate.
+    if (!ForegroundService.isSupported) return;
     scheduledDownloads.addListener(_onScheduled);
     // Progress is written to the queue records, not to the scheduled set.
     _progress = downloadRepository.watchPendingStarted().listen(
@@ -39,13 +43,16 @@ class DownloadWork {
     }
     if (_seen.isEmpty) BackgroundWork.begin(BackgroundWorkKind.download);
     _seen.addAll(scheduled);
-    _report(force: true);
+    // Throttled like progress: a batch schedules its chapters one by one, and
+    // reading every record on each of them would cost N squared reads for a
+    // notification redrawn at most twice a second anyway.
+    _report();
   }
 
-  void _report({bool force = false}) {
+  void _report() {
     final scheduled = scheduledDownloads.value;
     if (scheduled.isEmpty) return;
-    if (!force && !BackgroundWork.wantsReport) return;
+    if (!BackgroundWork.wantsReport) return;
     Download? current;
     for (final id in scheduled) {
       final record = downloadRepository.getById(id);

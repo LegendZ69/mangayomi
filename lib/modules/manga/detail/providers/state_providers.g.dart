@@ -163,7 +163,7 @@ final class SortChapterStateProvider
   }
 }
 
-String _$sortChapterStateHash() => r'8e65b527dcff876aa2e8d34db8aece6ad83b4d5b';
+String _$sortChapterStateHash() => r'812e994477c5950ba49203d192ac7baa55959417';
 
 final class SortChapterStateFamily extends $Family
     with
@@ -263,7 +263,7 @@ final class ChapterFilterDownloadedStateProvider
 }
 
 String _$chapterFilterDownloadedStateHash() =>
-    r'43e6381f896ed2af70da6eea1d8b9081af12073b';
+    r'0b6d1d8ab7c317d81e414f7c2cd2fab073ee79af';
 
 final class ChapterFilterDownloadedStateFamily extends $Family
     with
@@ -356,7 +356,7 @@ final class ChapterFilterUnreadStateProvider
 }
 
 String _$chapterFilterUnreadStateHash() =>
-    r'757be3a687541fd7a07aec0cae37d2d94cabe7c7';
+    r'56ce03c48e5ff286bdb57aa8152193200d0c91ab';
 
 final class ChapterFilterUnreadStateFamily extends $Family
     with $ClassFamilyOverride<ChapterFilterUnreadState, int, int, int, int> {
@@ -449,7 +449,7 @@ final class ChapterFilterBookmarkedStateProvider
 }
 
 String _$chapterFilterBookmarkedStateHash() =>
-    r'727ae579b1cb33520515312833a328f48bb5695a';
+    r'f87075925257473a945d34523e8feea179e03313';
 
 final class ChapterFilterBookmarkedStateFamily extends $Family
     with
@@ -981,7 +981,7 @@ final class ScanlatorsFilterStateProvider
 }
 
 String _$scanlatorsFilterStateHash() =>
-    r'ec533b9b81b8d0f6d6229bd9c342c430975df885';
+    r'077b5bac92a7ea7fdae4e67f53d265dacb1160fb';
 
 final class ScanlatorsFilterStateFamily extends $Family
     with

@@ -109,6 +109,8 @@ class _PromptState extends State<_Prompt> {
   Widget build(BuildContext context) {
     return ShioriDialog(
       title: widget.title,
+      // The keyboard is up the whole time, and can leave little room.
+      scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

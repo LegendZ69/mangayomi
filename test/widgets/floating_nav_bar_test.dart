@@ -1474,6 +1474,110 @@ void main() {
       reason: 'the two ends should have the same spacing',
     );
   });
+
+  group('right to left', () {
+    // Arabic and Farsi lay the Row out mirrored, so the first destination is
+    // the rightmost item. The pill and the drag have to agree with that.
+    Widget rtlHost({
+      required int index,
+      bool showLabels = false,
+      ValueChanged<int>? onSelected,
+      int? swipeTarget,
+      double swipeProgress = 0,
+    }) => MaterialApp(
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: showLabels ? 700 : 360,
+              child: FloatingNavBar(
+                destinations: _destinations,
+                currentIndex: index,
+                showLabels: showLabels,
+                swipeTarget: swipeTarget,
+                swipeProgress: swipeProgress,
+                onSelected: onSelected ?? (_) {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    for (final showLabels in [false, true]) {
+      final layout = showLabels ? 'labelled' : 'icon-only';
+
+      testWidgets('$layout: the pill sits under the selected item', (
+        tester,
+      ) async {
+        await tester.pumpWidget(rtlHost(index: 0, showLabels: showLabels));
+        await tester.pumpAndSettle();
+
+        final icon = tester.getRect(
+          find.byIcon(Icons.collections_bookmark_rounded).first,
+        );
+        final pill = _pillRect(tester);
+        expect(
+          pill.left < icon.center.dx && icon.center.dx < pill.right,
+          isTrue,
+          reason: 'the first tab is the rightmost one, and so is its pill',
+        );
+        if (!showLabels) {
+          expect(
+            icon.center.dx,
+            moreOrLessEquals(pill.center.dx, epsilon: 0.5),
+            reason: 'the end icon follows its pill inwards, not outwards',
+          );
+        }
+      });
+
+      testWidgets('$layout: a drag selects the item it is dropped on', (
+        tester,
+      ) async {
+        final taps = <int>[];
+        await tester.pumpWidget(
+          rtlHost(index: 0, showLabels: showLabels, onSelected: taps.add),
+        );
+        await tester.pumpAndSettle();
+
+        final from = tester.getCenter(
+          find.byIcon(Icons.collections_bookmark_rounded).first,
+        );
+        final to = tester.getCenter(find.byIcon(Icons.explore_outlined).first);
+        final gesture = await tester.startGesture(from);
+        await gesture.moveBy(Offset((to.dx - from.dx) / 2, 0));
+        await tester.pump();
+        await gesture.moveBy(Offset((to.dx - from.dx) / 2, 0));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(taps, [2]);
+      });
+    }
+
+    testWidgets('a swipe reach leads towards its target on screen', (
+      tester,
+    ) async {
+      await tester.pumpWidget(rtlHost(index: 0));
+      await tester.pumpAndSettle();
+      final resting = _pillRect(tester);
+
+      await tester.pumpWidget(
+        rtlHost(index: 0, swipeTarget: 1, swipeProgress: 0.5),
+      );
+      await tester.pumpAndSettle();
+      final midway = _pillRect(tester);
+
+      // The next tab is to the left, so the left edge leads and the right one
+      // trails behind it.
+      final lead = resting.left - midway.left;
+      final trail = resting.right - midway.right;
+      expect(lead, greaterThan(0));
+      expect(lead, greaterThan(trail));
+    });
+  });
 }
 
 void _shrinkTests() {

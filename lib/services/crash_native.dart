@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 import 'package:mangayomi/services/crash_report.dart';
 import 'package:path/path.dart' as p;
 
@@ -13,7 +14,7 @@ import 'package:path/path.dart' as p;
 /// left saying the app "just closes" with nothing to send. Issue #902 is that:
 /// a segfault during playback that left no trace anywhere in the app.
 ///
-/// The handler itself lives in the Rust library the app already links, because
+/// The handler itself lives in the Rust library the app already loads, because
 /// a signal handler has to be native. It writes one short line and re-raises,
 /// so the process still dies exactly as it would have. This side installs it,
 /// keeps it told where the reader is, and turns whatever it left into a report
@@ -50,7 +51,7 @@ class NativeCrashHandler {
 
   /// Tells the handler where the reader is, so a crash says so.
   static void setContext(String context) {
-    final set = _contextFn();
+    final set = _setContext;
     if (set == null) return;
     final native = context.toNativeUtf8();
     try {
@@ -89,28 +90,49 @@ class NativeCrashHandler {
     }
   }
 
-  /// The Rust library is already loaded by the time this runs, and is
-  /// statically linked into the executable on iOS, so looking in the process
-  /// finds it either way without needing a file name per platform. Returns
-  /// null when the symbol is absent, which is any build without the Rust
-  /// library and Windows, where sigaction does not exist.
+  /// Where the handler's symbols are looked up on [operatingSystem]: the
+  /// Rust library by name, or null for the whole process.
+  ///
+  /// On Android and Linux the library is an FFI plugin that
+  /// flutter_rust_bridge loads with dlopen, which keeps its symbols local, so
+  /// the process cannot see them and the handler was never installed there.
+  /// Opening it by the same name hands back the library already loaded. On
+  /// iOS and macOS it is linked into the executable, where the process finds
+  /// it.
+  @visibleForTesting
+  static String? libraryNameFor(String operatingSystem) =>
+      switch (operatingSystem) {
+        'android' || 'linux' => 'librust_lib_mangayomi.so',
+        _ => null,
+      };
+
+  static DynamicLibrary _library() {
+    final name = libraryNameFor(Platform.operatingSystem);
+    return name == null ? DynamicLibrary.process() : DynamicLibrary.open(name);
+  }
+
+  /// The Rust library is already loaded by the time this runs. Null when the
+  /// symbol is absent, which is any build without the Rust library and
+  /// Windows, where sigaction does not exist.
   static _InstallDart? _installFn() {
     try {
-      return DynamicLibrary.process()
-          .lookupFunction<_InstallNative, _InstallDart>(
-            'mangayomi_install_crash_handler',
-          );
+      return _library().lookupFunction<_InstallNative, _InstallDart>(
+        'mangayomi_install_crash_handler',
+      );
     } catch (_) {
       return null;
     }
   }
 
+  /// Looked up once: it runs on every navigation, and where the symbol is
+  /// absent a lookup is a thrown and caught error each time.
+  static final _ContextDart? _setContext = _contextFn();
+
   static _ContextDart? _contextFn() {
     try {
-      return DynamicLibrary.process()
-          .lookupFunction<_ContextNative, _ContextDart>(
-            'mangayomi_set_crash_context',
-          );
+      return _library().lookupFunction<_ContextNative, _ContextDart>(
+        'mangayomi_set_crash_context',
+      );
     } catch (_) {
       return null;
     }

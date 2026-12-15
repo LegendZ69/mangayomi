@@ -10,6 +10,23 @@ import 'package:mangayomi/modules/anime/widgets/custom_track_shape.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video_controls/src/controls/extensions/duration.dart';
 
+/// How near the player's position must come to a scrub target for the seek
+/// to count as landed. A seek lands on a keyframe, so not exactly on it.
+const seekLandedTolerance = Duration(seconds: 2);
+
+/// The scrub target still to show instead of the player's [position], or
+/// null once the seek it asked for has landed and the player can be trusted
+/// again. While [dragging] the target always stands.
+@visibleForTesting
+Duration? pendingSeekTarget({
+  required Duration? pending,
+  required Duration position,
+  required bool dragging,
+}) {
+  if (pending == null || dragging) return pending;
+  return (position - pending).abs() <= seekLandedTolerance ? null : pending;
+}
+
 class CustomSeekBar extends StatefulWidget {
   final Player player;
   final Duration? delta;
@@ -44,6 +61,9 @@ class CustomSeekBarState extends State<CustomSeekBar> {
   Duration buffer = Duration.zero;
 
   bool _dragging = false;
+  // Lets go of the scrub target if no position near it comes (the seek
+  // landed elsewhere or failed), so the bar cannot stay pinned to it.
+  Timer? _releaseTimer;
 
   // The right-hand figure: the time left, or the length once tapped. Kept
   // across episodes for as long as the app runs.
@@ -65,6 +85,11 @@ class CustomSeekBarState extends State<CustomSeekBar> {
       if (mounted) {
         setState(() {
           position = event;
+          tempPosition = pendingSeekTarget(
+            pending: tempPosition,
+            position: event,
+            dragging: _dragging,
+          );
         });
       }
     });
@@ -90,6 +115,7 @@ class CustomSeekBarState extends State<CustomSeekBar> {
   @override
   void dispose() {
     if (_hovering) widget.onHoverChanged?.call(false);
+    _releaseTimer?.cancel();
     _positionSubscription?.cancel();
     _durationSubscription?.cancel();
     _bufferSubscription?.cancel();
@@ -156,7 +182,7 @@ class CustomSeekBarState extends State<CustomSeekBar> {
       fontWeight: FontWeight.w600,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
-    return SizedBox(
+    final bar = SizedBox(
       height: isDesktop ? 20 : 32,
       child: Row(
         children: [
@@ -216,6 +242,7 @@ class CustomSeekBarState extends State<CustomSeekBar> {
                           0,
                         ),
                         onChangeStart: (value) {
+                          _releaseTimer?.cancel();
                           setState(() => _dragging = true);
                         },
                         onChanged: (value) {
@@ -245,6 +272,12 @@ class CustomSeekBarState extends State<CustomSeekBar> {
                           );
                           setState(() {
                             _dragging = false;
+                          });
+                          _releaseTimer?.cancel();
+                          _releaseTimer = Timer(const Duration(seconds: 1), () {
+                            if (mounted) {
+                              setState(() => tempPosition = null);
+                            }
                           });
                         },
                       ),
@@ -301,6 +334,11 @@ class CustomSeekBarState extends State<CustomSeekBar> {
         ],
       ),
     );
+    // A timeline reads left to right in every language, as in other video
+    // players. Under a right-to-left locale the Slider would mirror its thumb
+    // and its taps while the track, the hover timecode and the marks are
+    // drawn from the left, so the bar keeps one direction throughout.
+    return Directionality(textDirection: TextDirection.ltr, child: bar);
   }
 }
 

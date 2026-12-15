@@ -84,8 +84,11 @@ class MBridge {
       var htmlXPath = HtmlXPath.html(html);
       var query = htmlXPath.query(xpath);
       if (query.nodes.length > 1) {
+        // A node without the attribute gives null. Keep its slot as "" so
+        // the other values survive and stay index-aligned with lists the
+        // extension queried for the same nodes (names, urls, dates).
         for (var element in query.attrs) {
-          attrs.add(element!.trim());
+          attrs.add(element?.trim() ?? "");
         }
       }
       //Return one attr
@@ -105,13 +108,14 @@ class MBridge {
   ///[status] contains the current status of the serie
   ///[statusList] contains a list of map of many static status
   static Status parseStatus(String status, List statusList) {
+    final wanted = status.toLowerCase().trim();
+    // Every key contains "", so a missing status would match the first entry.
+    if (wanted.isEmpty) return Status.unknown;
     for (var element in statusList) {
       Map statusMap = {};
       statusMap = element;
       for (var element in statusMap.entries) {
-        if (element.key.toString().toLowerCase().contains(
-          status.toLowerCase().trim(),
-        )) {
+        if (element.key.toString().toLowerCase().contains(wanted)) {
           return switch (element.value as int) {
             0 => Status.ongoing,
             1 => Status.completed,
@@ -165,33 +169,28 @@ class MBridge {
     String dateFormat,
     String dateFormatLocale,
   ) {
-    final val = <String>[];
-    for (final element in value) {
-      if (element != null) {
-        final str = element.toString().trim();
-        if (str.isNotEmpty) {
-          val.add(str);
-        }
-      }
-    }
-    if (val.isEmpty) return [];
-
     bool error = false;
     final valD = <String>[];
     final fallbackNow = DateTime.now().millisecondsSinceEpoch.toString();
 
-    for (final date in val) {
-      String dateStr = "";
-      if (error) {
-        dateStr = fallbackNow;
-      } else {
-        dateStr = parseChapterDate(date, dateFormat, dateFormatLocale, (v) {
+    // One result per entry: extensions pair the result with their chapter
+    // list by index, so a missing date takes the fallback instead of being
+    // dropped and shifting every later date onto the wrong chapter.
+    for (final element in value) {
+      final date = element?.toString().trim() ?? "";
+      if (date.isEmpty) {
+        valD.add(fallbackNow);
+        continue;
+      }
+      // After one entry defeated every parser, only the costly locale scan
+      // is skipped: the other entries still get the cheap parsers.
+      valD.add(
+        parseChapterDate(date, dateFormat, dateFormatLocale, (v) {
           dateFormat = v.$1;
           dateFormatLocale = v.$2;
-          error = v.$3;
-        });
-      }
-      valD.add(dateStr);
+          error = error || v.$3;
+        }, scanLocales: !error),
+      );
     }
     return valD;
   }
@@ -260,16 +259,20 @@ class MBridge {
     );
   }
 
-  static final Map<CloudDriveType, QuarkUcExtractor> _extractorCache = {};
+  static final Map<CloudDriveType, (String, QuarkUcExtractor)> _extractorCache =
+      {};
   static final Set<String> _initializedLocales = {};
 
   static QuarkUcExtractor _getExtractor(String cookie, CloudDriveType type) {
-    if (!_extractorCache.containsKey(type)) {
-      QuarkUcExtractor extractor = QuarkUcExtractor();
-      extractor.initCloudDrive(cookie, type);
-      _extractorCache[type] = extractor;
-    }
-    return _extractorCache[type]!;
+    final cached = _extractorCache[type];
+    if (cached != null && cached.$1 == cookie) return cached.$2;
+    // A cookie changed in the source settings (a fixed or renewed login)
+    // takes effect now instead of after a restart. A fresh extractor also
+    // drops the save folder and file ids cached for the previous account.
+    QuarkUcExtractor extractor = QuarkUcExtractor();
+    extractor.initCloudDrive(cookie, type);
+    _extractorCache[type] = (cookie, extractor);
+    return extractor;
   }
 
   static Future<List<Map<String, String>>> quarkFilesExtractor(
@@ -334,12 +337,18 @@ class MBridge {
   }
 
   static final RegExp _digitsOnlyRegExp = RegExp(r'^\d+$');
-  static final RegExp _digitsRegExp = RegExp(r'\d+');
+  // A number and the word right after it ("3 months", "5h", "3天前"). Marks
+  // are part of the word: Thai vowels such as the one in "วัน" are marks.
+  static final RegExp _numberUnitRegExp = RegExp(
+    r'(\d+)\s*([\p{L}\p{M}]+)',
+    unicode: true,
+  );
   static final RegExp _ordinalRegExp = RegExp(
     r'(\d+)(st|nd|rd|th)\b',
     caseSensitive: false,
   );
   static final RegExp _hasLettersRegExp = RegExp(r'\p{L}', unicode: true);
+  static final RegExp _whitespaceRegExp = RegExp(r'\s+');
 
   static final WordSet _yesterdayWords = WordSet([
     'yesterday',
@@ -398,7 +407,6 @@ class MBridge {
     'giorni',
     'أيام',
     '天',
-    'd',
     'tage',
     'tag',
   ]);
@@ -413,7 +421,6 @@ class MBridge {
     'ore',
     'ساعة',
     '小时',
-    'h',
     'stunden',
     'stunde',
   ]);
@@ -425,7 +432,6 @@ class MBridge {
     'minuto',
     'นาที',
     'دقائق',
-    'm',
     'minuten',
   ]);
   static final WordSet _secondsWords = WordSet([
@@ -434,7 +440,6 @@ class MBridge {
     'second',
     'วินาที',
     'sec',
-    's',
     'sekunden',
   ]);
   static final WordSet _weeksWords = WordSet([
@@ -444,7 +449,6 @@ class MBridge {
     'woche',
     'settimana',
     'tuần',
-    'w',
   ]);
   static final WordSet _monthsWords = WordSet([
     'month',
@@ -489,39 +493,64 @@ class MBridge {
     }
   }
 
-  static int _parseRelativeDate(String date, String lowerDate) {
-    final match = _digitsRegExp.firstMatch(date);
-    if (match == null) return 0;
-    final number = int.tryParse(match.group(0)!);
-    if (number == null) return 0;
-    final cal = DateTime.now();
+  // Abbreviations are compared whole: as substrings "h" matched "months"
+  // and "s" matched "weeks", turning months into hours and years into
+  // seconds.
+  static const Map<String, Duration> _unitAbbreviations = {
+    'd': Duration(days: 1),
+    'h': Duration(hours: 1),
+    'hr': Duration(hours: 1),
+    'hrs': Duration(hours: 1),
+    'm': Duration(minutes: 1),
+    's': Duration(seconds: 1),
+    'w': Duration(days: 7),
+    'wk': Duration(days: 7),
+    'wks': Duration(days: 7),
+    'mo': Duration(days: 30),
+    'mos': Duration(days: 30),
+    'y': Duration(days: 365),
+    'yr': Duration(days: 365),
+    'yrs': Duration(days: 365),
+  };
 
-    if (_daysWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(days: number)).millisecondsSinceEpoch;
-    } else if (_hoursWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(hours: number)).millisecondsSinceEpoch;
-    } else if (_minutesWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(minutes: number)).millisecondsSinceEpoch;
-    } else if (_secondsWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(seconds: number)).millisecondsSinceEpoch;
-    } else if (_weeksWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(days: number * 7)).millisecondsSinceEpoch;
-    } else if (_monthsWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(days: number * 30)).millisecondsSinceEpoch;
-    } else if (_yearsWords.anyWordIn(lowerDate)) {
-      return cal.subtract(Duration(days: number * 365)).millisecondsSinceEpoch;
-    } else {
-      return 0;
+  static Duration? _relativeUnit(String word) {
+    final abbreviation = _unitAbbreviations[word];
+    if (abbreviation != null) return abbreviation;
+    // Full words match by prefix so plurals and suffixes still count
+    // ("days", "minutos", "Monaten", "天前").
+    if (_daysWords.startsWith(word)) return const Duration(days: 1);
+    if (_hoursWords.startsWith(word)) return const Duration(hours: 1);
+    if (_minutesWords.startsWith(word)) return const Duration(minutes: 1);
+    if (_secondsWords.startsWith(word)) return const Duration(seconds: 1);
+    if (_weeksWords.startsWith(word)) return const Duration(days: 7);
+    if (_monthsWords.startsWith(word)) return const Duration(days: 30);
+    if (_yearsWords.startsWith(word)) return const Duration(days: 365);
+    return null;
+  }
+
+  static int _parseRelativeDate(String lowerDate) {
+    // The unit is the word that follows the number; the first number with a
+    // unit wins, so "ch. 3 - 2 days ago" reads 2 days.
+    for (final match in _numberUnitRegExp.allMatches(lowerDate)) {
+      final unit = _relativeUnit(match.group(2)!);
+      if (unit == null) continue;
+      final number = int.tryParse(match.group(1)!);
+      if (number == null) return 0;
+      return DateTime.now().subtract(unit * number).millisecondsSinceEpoch;
     }
+    return 0;
   }
 
   //Parse a chapter date to millisecondsSinceEpoch
+  //[scanLocales] false skips the locale-by-locale search for textual dates,
+  //the one costly step.
   static String parseChapterDate(
     String date,
     String dateFormat,
     String dateFormatLocale,
-    Function((String, String, bool)) newLocale,
-  ) {
+    Function((String, String, bool)) newLocale, {
+    bool scanLocales = true,
+  }) {
     final trimmedDate = date.trim();
     if (trimmedDate.isEmpty) {
       return DateTime.now().millisecondsSinceEpoch.toString();
@@ -576,7 +605,7 @@ class MBridge {
     }
     if (_agoSuffixWords.endsWith(lowerDate) ||
         _agoPrefixWords.startsWith(lowerDate)) {
-      final rel = _parseRelativeDate(trimmedDate, lowerDate);
+      final rel = _parseRelativeDate(lowerDate);
       if (rel > 0) return rel.toString();
     }
 
@@ -601,20 +630,34 @@ class MBridge {
     if (!hasLetters) {
       // Pure numeric date with separators (e.g. "12/10/2023", "2023-10-12")
       // Digits and separators are locale-independent. Test on 'en' only.
-      for (final format in _numericDateFormats) {
-        final formatter = _tryGetDateFormat(format, 'en');
-        if (formatter != null) {
-          try {
-            final ms = formatter
-                .parse(cleanedDate)
-                .millisecondsSinceEpoch
-                .toString();
-            newLocale((format, 'en', false));
-            return ms;
-          } catch (_) {}
+      // Strict: a lenient parse accepts the first pattern with the right
+      // separators whatever the field order ("12-10-2023" as yyyy-MM-dd is
+      // year 12, day 2023), and the detected format is reused for the list.
+      // A time after the date ("05.01.2024 10:22") fails a strict parse of
+      // the whole text, so the date part is tried too; an ISO date with a
+      // time is left to step 8, which keeps the time.
+      final datePart = cleanedDate.split(_whitespaceRegExp).first;
+      final candidates = [
+        cleanedDate,
+        if (datePart != cleanedDate && DateTime.tryParse(trimmedDate) == null)
+          datePart,
+      ];
+      for (final candidate in candidates) {
+        for (final format in _numericDateFormats) {
+          final formatter = _tryGetDateFormat(format, 'en');
+          if (formatter != null) {
+            try {
+              final ms = formatter
+                  .parseStrict(candidate)
+                  .millisecondsSinceEpoch
+                  .toString();
+              newLocale((format, 'en', false));
+              return ms;
+            } catch (_) {}
+          }
         }
       }
-    } else {
+    } else if (scanLocales) {
       // Contains letters (month names). Test common extension locales first.
       final targetLocales = <String>[
         if (dateFormatLocale.isNotEmpty) dateFormatLocale,
@@ -661,7 +704,7 @@ class MBridge {
     }
 
     // 7. Fallback to relative date if relative keywords were somewhere inside the string
-    final rel = _parseRelativeDate(trimmedDate, lowerDate);
+    final rel = _parseRelativeDate(lowerDate);
     if (rel > 0) return rel.toString();
 
     // 8. Fallback to ISO-8601 parsing

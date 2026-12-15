@@ -121,7 +121,9 @@ Future<String> _toHttpResponse(Client client, String method, List args) async {
         "application/json",
       )) ??
       false) {
-    request.body = json.encode(body);
+    // A GET (or a POST without a body) would otherwise go out carrying the
+    // four bytes "null", which CDNs and strict APIs refuse.
+    if (body != null) request.body = json.encode(body);
     request.headers.addAll(headers ?? {});
     http.StreamedResponse response = await client.send(request);
     final res = Response(
@@ -137,13 +139,16 @@ Future<String> _toHttpResponse(Client client, String method, List args) async {
     resMap["body"] = await response.stream.bytesToString();
     return jsonEncode(resMap);
   }
+  // A map is sent as form fields, which must all be strings: {page: 2} threw
+  // in the client's cast before the request left.
+  final formBody = body is Map ? body.toMapStringString : body;
   final future = switch (method) {
     "HEAD" => client.head(Uri.parse(url), headers: headers),
     "GET" => client.get(Uri.parse(url), headers: headers),
-    "POST" => client.post(Uri.parse(url), headers: headers, body: body),
-    "PUT" => client.put(Uri.parse(url), headers: headers, body: body),
-    "DELETE" => client.delete(Uri.parse(url), headers: headers, body: body),
-    _ => client.patch(Uri.parse(url), headers: headers, body: body),
+    "POST" => client.post(Uri.parse(url), headers: headers, body: formBody),
+    "PUT" => client.put(Uri.parse(url), headers: headers, body: formBody),
+    "DELETE" => client.delete(Uri.parse(url), headers: headers, body: formBody),
+    _ => client.patch(Uri.parse(url), headers: headers, body: formBody),
   };
   return jsonEncode((await future).toJson());
 }

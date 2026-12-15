@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:shiori/shiori.dart';
@@ -56,7 +58,8 @@ class ErrorState extends StatelessWidget {
     final l10n = context.l10n;
     final tokens = context.shiori;
     final c = tokens.color;
-    final detailText = detail?.trim();
+    final detailText = detail?.trim() ?? '';
+    final hasDetail = detailText.isNotEmpty;
     final circle = tokens.scaled(compact ? 56 : 72);
 
     return Center(
@@ -90,20 +93,14 @@ class ErrorState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: tokens.text.section.copyWith(color: c.fg),
             ),
-            if (detailText != null && detailText.isNotEmpty) ...[
+            if (hasDetail) ...[
               const SizedBox(height: ShioriSpace.s8),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 520),
-                child: Text(
-                  detailText,
-                  textAlign: TextAlign.center,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: tokens.text.meta.copyWith(color: c.fgMuted),
-                ),
+                child: _ErrorDetail(detailText),
               ),
             ],
-            if (onRetry != null || onSecondary != null) ...[
+            if (onRetry != null || onSecondary != null || hasDetail) ...[
               SizedBox(height: compact ? ShioriSpace.s16 : ShioriSpace.s24),
               Wrap(
                 spacing: ShioriSpace.s8,
@@ -125,10 +122,65 @@ class ErrorState extends StatelessWidget {
                       icon: secondaryIcon,
                       label: secondaryLabel!,
                     ),
+                  // The cause is what a source's maintainer asks for, and
+                  // the text itself cannot be selected.
+                  if (hasDetail)
+                    ShioriButton.quiet(
+                      onPressed: () async {
+                        await Clipboard.setData(
+                          ClipboardData(text: detailText),
+                        );
+                        botToast(l10n.error_copied, second: 2);
+                      },
+                      icon: Symbols.content_copy_rounded,
+                      label: l10n.copy_error,
+                    ),
                 ],
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The technical cause, cut at four lines; a tap or the remote's select
+/// shows all of it, inside the scroll view around the state. Always a
+/// control, whatever its length: measuring whether it is cut takes a
+/// LayoutBuilder, which the IntrinsicHeight some callers wrap this in
+/// cannot size.
+class _ErrorDetail extends StatefulWidget {
+  const _ErrorDetail(this.text);
+
+  final String text;
+
+  @override
+  State<_ErrorDetail> createState() => _ErrorDetailState();
+}
+
+class _ErrorDetailState extends State<_ErrorDetail> {
+  var _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.shiori;
+    final material = MaterialLocalizations.of(context);
+    return Semantics(
+      button: true,
+      expanded: _expanded,
+      onTapHint: _expanded
+          ? material.expandedIconTapHint
+          : material.collapsedIconTapHint,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(ShioriShape.badge),
+        onTap: () => setState(() => _expanded = !_expanded),
+        child: Text(
+          widget.text,
+          textAlign: TextAlign.center,
+          maxLines: _expanded ? null : 4,
+          overflow: _expanded ? null : TextOverflow.ellipsis,
+          style: tokens.text.meta.copyWith(color: tokens.color.fgMuted),
         ),
       ),
     );

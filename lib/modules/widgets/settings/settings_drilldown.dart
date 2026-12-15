@@ -638,8 +638,14 @@ class _SettingsDrilldownState extends State<SettingsDrilldown> {
                             padding: const EdgeInsets.only(
                               bottom: ShioriSpace.s8,
                             ),
-                            child: widget.entries[active].contentBuilder!(
-                              context,
+                            // Built under the scope: this build's own
+                            // context is above it, so a section's options
+                            // could not find it to go back home.
+                            child: Builder(
+                              builder: (context) =>
+                                  widget.entries[active].contentBuilder!(
+                                    context,
+                                  ),
                             ),
                           ),
                   ),

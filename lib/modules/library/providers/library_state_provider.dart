@@ -12,6 +12,18 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'library_state_provider.g.dart';
 
+/// Writes one library option to [snapshot], the Settings a notifier was built
+/// with, so that it stays coherent with its state, and to the stored row
+/// through a fresh read.
+///
+/// The sheet keeps the snapshot it was opened with. Saving that whole object
+/// put every other field back to what it was then: the grid size, the source
+/// badge or the last category changed in the meantime were reverted.
+void _writeLibrarySetting(Settings snapshot, void Function(Settings s) write) {
+  write(snapshot);
+  settingsRepository.update(write);
+}
+
 @riverpod
 class LibraryDisplayTypeState extends _$LibraryDisplayTypeState {
   @override
@@ -40,22 +52,20 @@ class LibraryDisplayTypeState extends _$LibraryDisplayTypeState {
   }
 
   void setLibraryDisplayType(DisplayType displayType) {
-    Settings appSettings = Settings();
-
     state = displayType;
 
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..displayType = displayType;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeDisplayType = displayType;
-        break;
-      default:
-        appSettings = settings..novelDisplayType = displayType;
-    }
-
-    settingsRepository.save(appSettings);
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.displayType = displayType;
+          break;
+        case ItemType.anime:
+          s.animeDisplayType = displayType;
+          break;
+        default:
+          s.novelDisplayType = displayType;
+      }
+    });
   }
 }
 
@@ -76,22 +86,22 @@ class LibraryGridSizeState extends _$LibraryGridSizeState {
   Settings get settings => settingsRepository.current;
 
   void set(int? value, {bool end = false}) {
-    Settings appSettings = Settings();
-
     state = value;
     if (end) {
-      switch (itemType) {
-        case ItemType.manga:
-          appSettings = settings..mangaGridSize = value;
-          break;
-        case ItemType.anime:
-          appSettings = settings..animeGridSize = value;
-          break;
-        default:
-          appSettings = settings..novelGridSize = value;
-      }
-
-      settingsRepository.save(appSettings);
+      // Read and written inside the queued write, so a change still waiting
+      // in the queue is not overwritten by a row read before it.
+      settingsRepository.update((s) {
+        switch (itemType) {
+          case ItemType.manga:
+            s.mangaGridSize = value;
+            break;
+          case ItemType.anime:
+            s.animeGridSize = value;
+            break;
+          default:
+            s.novelGridSize = value;
+        }
+      });
     }
   }
 }
@@ -304,18 +314,18 @@ class MangaFilterSourceState extends _$MangaFilterSourceState {
   }
 
   void _persist(List<String> names) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryFilterMangasSourceIds = names;
-        break;
-      case ItemType.anime:
-        appSettings = settings..libraryFilterAnimeSourceIds = names;
-        break;
-      default:
-        appSettings = settings..libraryFilterNovelSourceIds = names;
-    }
-    settingsRepository.save(appSettings);
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryFilterMangasSourceIds = names;
+          break;
+        case ItemType.anime:
+          s.libraryFilterAnimeSourceIds = names;
+          break;
+        default:
+          s.libraryFilterNovelSourceIds = names;
+      }
+    });
   }
 
   void setFilteredList(String source) {
@@ -418,19 +428,19 @@ class LibraryShowCategoryTabsState extends _$LibraryShowCategoryTabsState {
   }
 
   void set(bool value) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryShowCategoryTabs = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeLibraryShowCategoryTabs = value;
-        break;
-      default:
-        appSettings = settings..novelLibraryShowCategoryTabs = value;
-    }
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryShowCategoryTabs = value;
+          break;
+        case ItemType.anime:
+          s.animeLibraryShowCategoryTabs = value;
+          break;
+        default:
+          s.novelLibraryShowCategoryTabs = value;
+      }
+    });
     state = value;
-    settingsRepository.save(appSettings);
   }
 }
 
@@ -449,19 +459,19 @@ class LibraryDownloadedChaptersState extends _$LibraryDownloadedChaptersState {
   }
 
   void set(bool value) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryDownloadedChapters = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeLibraryDownloadedChapters = value;
-        break;
-      default:
-        appSettings = settings..novelLibraryDownloadedChapters = value;
-    }
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryDownloadedChapters = value;
+          break;
+        case ItemType.anime:
+          s.animeLibraryDownloadedChapters = value;
+          break;
+        default:
+          s.novelLibraryDownloadedChapters = value;
+      }
+    });
     state = value;
-    settingsRepository.save(appSettings);
   }
 }
 
@@ -480,19 +490,19 @@ class LibraryLanguageState extends _$LibraryLanguageState {
   }
 
   void set(bool value) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryShowLanguage = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeLibraryShowLanguage = value;
-        break;
-      default:
-        appSettings = settings..novelLibraryShowLanguage = value;
-    }
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryShowLanguage = value;
+          break;
+        case ItemType.anime:
+          s.animeLibraryShowLanguage = value;
+          break;
+        default:
+          s.novelLibraryShowLanguage = value;
+      }
+    });
     state = value;
-    settingsRepository.save(appSettings);
   }
 }
 
@@ -511,19 +521,19 @@ class LibraryLocalSourceState extends _$LibraryLocalSourceState {
   }
 
   void set(bool value) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryLocalSource = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeLibraryLocalSource = value;
-        break;
-      default:
-        appSettings = settings..novelLibraryLocalSource = value;
-    }
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryLocalSource = value;
+          break;
+        case ItemType.anime:
+          s.animeLibraryLocalSource = value;
+          break;
+        default:
+          s.novelLibraryLocalSource = value;
+      }
+    });
     state = value;
-    settingsRepository.save(appSettings);
   }
 }
 
@@ -542,19 +552,19 @@ class LibraryShowNumbersOfItemsState extends _$LibraryShowNumbersOfItemsState {
   }
 
   void set(bool value) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryShowNumbersOfItems = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeLibraryShowNumbersOfItems = value;
-        break;
-      default:
-        appSettings = settings..novelLibraryShowNumbersOfItems = value;
-    }
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryShowNumbersOfItems = value;
+          break;
+        case ItemType.anime:
+          s.animeLibraryShowNumbersOfItems = value;
+          break;
+        default:
+          s.novelLibraryShowNumbersOfItems = value;
+      }
+    });
     state = value;
-    settingsRepository.save(appSettings);
   }
 }
 
@@ -574,19 +584,19 @@ class LibraryShowContinueReadingButtonState
   }
 
   void set(bool value) {
-    Settings appSettings = Settings();
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..libraryShowContinueReadingButton = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..animeLibraryShowContinueReadingButton = value;
-        break;
-      default:
-        appSettings = settings..novelLibraryShowContinueReadingButton = value;
-    }
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.libraryShowContinueReadingButton = value;
+          break;
+        case ItemType.anime:
+          s.animeLibraryShowContinueReadingButton = value;
+          break;
+        default:
+          s.novelLibraryShowContinueReadingButton = value;
+      }
+    });
     state = value;
-    settingsRepository.save(appSettings);
   }
 }
 
@@ -608,22 +618,22 @@ class SortLibraryMangaState extends _$SortLibraryMangaState {
   }
 
   void update(bool reverse, int index) {
-    Settings appSettings = Settings();
     var value = SortLibraryManga()
       ..index = index
       ..reverse = state.index == index ? !reverse : reverse;
 
-    switch (itemType) {
-      case ItemType.manga:
-        appSettings = settings..sortLibraryManga = value;
-        break;
-      case ItemType.anime:
-        appSettings = settings..sortLibraryAnime = value;
-        break;
-      default:
-        appSettings = settings..sortLibraryNovel = value;
-    }
-    settingsRepository.save(appSettings);
+    _writeLibrarySetting(settings, (s) {
+      switch (itemType) {
+        case ItemType.manga:
+          s.sortLibraryManga = value;
+          break;
+        case ItemType.anime:
+          s.sortLibraryAnime = value;
+          break;
+        default:
+          s.sortLibraryNovel = value;
+      }
+    });
     state = value;
   }
 
@@ -684,9 +694,15 @@ class MangasSetIsReadState extends _$MangasSetIsReadState {
       final chapters = manga.chapters;
       if (chapters.isEmpty) continue;
       if (markAsRead) chapters.last.updateTrackChapterRead(ref);
+      // Unread means no progress either, as on the detail screen. A finished
+      // episode keeps its end as its position: left there, it resumed at the
+      // end, completed at once and was seen again, and autoplay did the same
+      // to the next one. A novel's position is a fraction, where "1" is the
+      // end, so its chapters go back to the empty value instead.
+      final unreadPosition = manga.itemType == ItemType.novel ? "" : "1";
       for (var chapter in chapters) {
         chapter.isRead = markAsRead;
-        if (markAsRead) chapter.lastPageRead = "1";
+        chapter.lastPageRead = markAsRead ? "1" : unreadPosition;
         chapter.updatedAt = now;
         chapter.manga.value = manga;
         allChapters.add(chapter);

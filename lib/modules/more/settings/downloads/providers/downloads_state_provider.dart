@@ -110,6 +110,19 @@ class AskDownloadDestinationState extends _$AskDownloadDestinationState {
 }
 
 @riverpod
+class AutoAddLocalSeriesState extends _$AutoAddLocalSeriesState {
+  @override
+  bool build() {
+    return settingsRepository.current.autoAddLocalSeriesToLibrary ?? false;
+  }
+
+  void set(bool value) {
+    state = value;
+    settingsRepository.update((s) => s.autoAddLocalSeriesToLibrary = value);
+  }
+}
+
+@riverpod
 class DownloadDelaySecondsState extends _$DownloadDelaySecondsState {
   @override
   int build() {

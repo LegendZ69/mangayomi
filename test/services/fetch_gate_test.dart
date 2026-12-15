@@ -41,4 +41,23 @@ void main() {
     expect(started, [0, 1, 2, 3, 4]);
     expect(mostActive, 2);
   });
+  test('a released slot goes to the waiter, not to a later caller', () async {
+    final gate = FetchGate(1);
+    await gate.acquire();
+    var secondIn = false;
+    var thirdIn = false;
+    unawaited(gate.acquire().then((_) => secondIn = true));
+    await pumpEventQueue();
+
+    // Release and a new acquire in the same synchronous run.
+    gate.release();
+    unawaited(gate.acquire().then((_) => thirdIn = true));
+    await pumpEventQueue();
+    expect(secondIn, isTrue);
+    expect(thirdIn, isFalse);
+
+    gate.release();
+    await pumpEventQueue();
+    expect(thirdIn, isTrue);
+  });
 }

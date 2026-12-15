@@ -1,4 +1,5 @@
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/services/http/m_client.dart' show customDns;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'general_state_provider.g.dart';
 
@@ -11,6 +12,9 @@ class CustomDnsState extends _$CustomDnsState {
 
   void set(String value) {
     state = value;
+    // MClient reads its own copy, taken at launch: without this a new or
+    // cleared server only applied after a restart.
+    customDns = value;
     settingsRepository.update((s) => s.customDns = value);
   }
 }

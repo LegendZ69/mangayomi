@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
+import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/track.dart';
 import 'package:mangayomi/models/track_search.dart';
 import 'package:mangayomi/modules/tracker_library/tracker_library_card.dart';
@@ -36,8 +37,15 @@ class _TrackerSectionScreenState extends State<TrackerSectionScreen> {
   }
 
   void _subscribeToTracks() {
+    final itemType = widget.section.itemType;
     _trackStreamSub = trackRepository
-        .watchByItemTypeWithMangaId(widget.section.itemType)
+        .watchByItemTypesWithMangaId(
+          // The trackers keep light novels on their manga side, and a
+          // novel's track is saved as a novel's.
+          itemType == ItemType.anime
+              ? const [ItemType.anime]
+              : const [ItemType.manga, ItemType.novel],
+        )
         .listen((tracks) {
           if (mounted) {
             setState(() {
@@ -59,8 +67,14 @@ class _TrackerSectionScreenState extends State<TrackerSectionScreen> {
   @override
   void didUpdateWidget(covariant TrackerSectionScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.section.itemType != widget.section.itemType) {
+    // Shelves of two trackers can share a name, and so this state: what it
+    // holds is the other tracker's, whose media ids mean other series.
+    if (oldWidget.section.itemType != widget.section.itemType ||
+        oldWidget.section.syncId != widget.section.syncId) {
       _trackStreamSub.cancel();
+      _trackIndex = {};
+      _tracks = [];
+      _isLoading = true;
       _subscribeToTracks();
     }
     _fetchData();
@@ -132,36 +146,55 @@ class _TrackerSectionScreenState extends State<TrackerSectionScreen> {
     );
   }
 
+  /// Bumped by each fetch. Fetches overlap (another search, another tracker,
+  /// a rebuild) and can answer in any order: only the latest one is shown.
+  int _fetchGeneration = 0;
+
+  bool _isCurrentFetch(int generation) =>
+      mounted && generation == _fetchGeneration;
+
   Future<void> _fetchData() async {
-    final key =
-        "${widget.section.syncId}-${widget.section.itemType.name}-${widget.section.name}";
-    if (await _checkCache(key)) return;
+    final generation = ++_fetchGeneration;
+    final section = widget.section;
+    final key = "${section.syncId}-${section.itemType.name}-${section.name}";
+    if (await _checkCache(section, key, generation)) return;
     try {
-      _errorMessage = "";
-      _tracks = await widget.section.func() ?? [];
-      if (widget.section.cache) {
-        await trackerLibraryCacheRepository.put(key, _tracks);
+      final tracks = await section.func() ?? [];
+      // Kept under the key of the section that asked, which it still is.
+      if (section.cache) {
+        await trackerLibraryCacheRepository.put(key, tracks);
       }
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (!_isCurrentFetch(generation)) return;
+      setState(() {
+        _errorMessage = "";
+        _tracks = tracks;
+        _isLoading = false;
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _errorMessage = e.toString();
-          _isLoading = false;
-        });
-      }
+      if (!_isCurrentFetch(generation)) return;
+      setState(() {
+        _errorMessage = e.toString();
+        _isLoading = false;
+      });
     }
   }
 
-  Future<bool> _checkCache(String key) async {
-    if (widget.section.isSearch || !widget.section.cache) return false;
+  /// Whether the fetch is over: answered from the cache, or overtaken by a
+  /// later one.
+  Future<bool> _checkCache(
+    TrackLibrarySection section,
+    String key,
+    int generation,
+  ) async {
+    if (section.isSearch || !section.cache) return false;
     final cached = await trackerLibraryCacheRepository.get(key);
+    if (!_isCurrentFetch(generation)) return true;
     if (cached == null) return false;
-    _errorMessage = "";
-    _tracks = cached;
-    if (mounted) setState(() => _isLoading = false);
+    setState(() {
+      _errorMessage = "";
+      _tracks = cached;
+      _isLoading = false;
+    });
     return true;
   }
 }

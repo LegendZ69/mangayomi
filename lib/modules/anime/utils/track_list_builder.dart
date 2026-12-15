@@ -49,19 +49,20 @@ List<VideoPrefs> buildUniqueSubtitleOptions({
   if (videos.isNotEmpty) {
     for (var video in videos) {
       for (var sub in video.subtitles ?? []) {
-        if (!subs.contains(sub.file)) {
-          final file = sub.file!;
-          final label = sub.label;
-          videoSubtitle.add(
-            VideoPrefs(
-              isLocal: isLocal,
-              subtitle: (file.startsWith("http") || file.startsWith("file"))
-                  ? SubtitleTrack.uri(file, title: label, language: label)
-                  : SubtitleTrack.data(file, title: label, language: label),
-            ),
-          );
-          subs.add(sub.file!);
-        }
+        // An extension may send a track with a label and no file: nothing
+        // to load, and it must not take the list down with it.
+        final file = sub.file;
+        if (file == null || file.isEmpty || subs.contains(file)) continue;
+        final label = sub.label;
+        videoSubtitle.add(
+          VideoPrefs(
+            isLocal: isLocal,
+            subtitle: (file.startsWith("http") || file.startsWith("file"))
+                ? SubtitleTrack.uri(file, title: label, language: label)
+                : SubtitleTrack.data(file, title: label, language: label),
+          ),
+        );
+        subs.add(file);
       }
     }
   }
@@ -114,19 +115,20 @@ List<VideoPrefs> buildUniqueAudioOptions({
   if (videos.isNotEmpty && !isLocal) {
     for (var video in videos) {
       for (var audio in video.audios ?? []) {
-        if (!audios.contains(audio.file)) {
-          videoAudio.add(
-            VideoPrefs(
-              isLocal: false,
-              audio: AudioTrack.uri(
-                audio.file!,
-                title: audio.label,
-                language: audio.label,
-              ),
+        // Same as the subtitles: a track without a file is left out.
+        final file = audio.file;
+        if (file == null || file.isEmpty || audios.contains(file)) continue;
+        videoAudio.add(
+          VideoPrefs(
+            isLocal: false,
+            audio: AudioTrack.uri(
+              file,
+              title: audio.label,
+              language: audio.label,
             ),
-          );
-          audios.add(audio.file!);
-        }
+          ),
+        );
+        audios.add(file);
       }
     }
   }

@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mangayomi/eval/aidoku/service.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/modules/reader_common/widgets/btn_chapter_list_dialog.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
@@ -52,6 +53,9 @@ class ReaderAppBar extends ConsumerWidget {
   /// bottom panel (the manga reader).
   final bool showChapterList;
 
+  /// Optional extra action button shown beside the bookmark button (e.g. Koharu bridge).
+  final Widget? extraAction;
+
   const ReaderAppBar({
     super.key,
     required this.chapter,
@@ -65,19 +69,23 @@ class ReaderAppBar extends ConsumerWidget {
     this.onRefreshPressed,
     required this.backgroundColor,
     this.showChapterList = true,
+    this.extraAction,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final fullScreenReader = ref.watch(fullScreenReaderStateProvider);
     final isLocalArchive = chapter.manga.value?.isLocalArchive ?? false;
+    final isKoharuChapter = chapter.manga.value?.source == 'koharu';
     final tokens = context.shiori;
     final duration = ShioriMotion.of(context, ShioriMotion.enter);
     final curve = isVisible ? ShioriMotion.enterCurve : ShioriMotion.exitCurve;
     // Out of a safe area when full screen: the bar reaches under the status
     // bar and keeps its content clear of it.
     final topInset = fullScreenReader ? MediaQuery.paddingOf(context).top : 0.0;
-    final refresh = !isLocalArchive ? onRefreshPressed : null;
+    final refresh = (!isLocalArchive || isKoharuChapter)
+        ? onRefreshPressed
+        : null;
     final webView = !isLocalArchive ? onWebViewPressed : null;
 
     return Positioned(
@@ -132,6 +140,7 @@ class ReaderAppBar extends ConsumerWidget {
                           context.l10n.chapters,
                           chapter,
                         ),
+                      ?extraAction,
                       IconButton(
                         onPressed: onBookmarkPressed,
                         tooltip: isBookmarked
@@ -205,7 +214,9 @@ Map<String, dynamic>? buildWebViewData(Chapter chapter) {
   );
   if (source == null) return null;
 
-  final url = "${source.baseUrl}${chapter.url!.getUrlWithoutDomain}";
+  final url =
+      aidokuWebUrl(source, chapter.url!) ??
+      "${source.baseUrl}${chapter.url!.getUrlWithoutDomain}";
 
   return {'url': url, 'sourceId': source.id.toString(), 'title': chapter.name!};
 }

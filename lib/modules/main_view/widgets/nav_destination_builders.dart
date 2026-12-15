@@ -123,7 +123,7 @@ class NavDestinationBuilders {
         selectedIcon: navTooltipIcon(
           showTooltip,
           l10n.double_tap_search_hint(l10n.anime),
-          const Icon(Symbols.video_library_rounded),
+          const Icon(Symbols.video_library_rounded, fill: 1),
         ),
         icon: navTooltipIcon(
           showTooltip,
@@ -307,7 +307,7 @@ class NavDestinationBuilders {
     }
     if (dest.contains("/AnimeLibrary")) {
       destinations[dest.indexOf("/AnimeLibrary")] = NavigationDestination(
-        selectedIcon: const Icon(Symbols.video_library_rounded),
+        selectedIcon: const Icon(Symbols.video_library_rounded, fill: 1),
         icon: const Icon(Symbols.video_library_rounded),
         label: l10n.anime,
         tooltip: showTooltip ? l10n.double_tap_search_hint(l10n.anime) : '',

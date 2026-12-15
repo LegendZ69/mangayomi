@@ -10,7 +10,8 @@ class MPages {
       list: json['list'] != null
           ? (json['list'] as List).map((e) => MManga.fromJson(e)).toList()
           : [],
-      hasNextPage: json['hasNextPage'],
+      // A JS extension often leaves it undefined on the last page.
+      hasNextPage: json['hasNextPage'] == true,
     );
   }
 

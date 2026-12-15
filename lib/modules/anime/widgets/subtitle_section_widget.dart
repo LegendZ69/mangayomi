@@ -7,6 +7,7 @@ import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/video.dart' as vid;
 import 'package:mangayomi/modules/anime/utils/audio_track_label.dart';
+import 'package:mangayomi/modules/anime/utils/mpv_subtitle_options.dart';
 import 'package:mangayomi/modules/anime/utils/track_list_builder.dart';
 import 'package:mangayomi/modules/anime/widgets/search_subtitles.dart';
 import 'package:mangayomi/modules/anime/widgets/unified_settings_sheet.dart';
@@ -16,10 +17,9 @@ import 'package:media_kit/media_kit.dart';
 /// The player settings sheet's "subtitle" section: delay/speed steppers plus
 /// one row per available subtitle track (from the player and from the
 /// source's own subtitle list), and actions to load a local file or search
-/// online. Its own StatefulWidget (rather than the nested StatefulBuilder
-/// this used to be) since the delay/speed steppers' displayed value is
-/// local, UI-only state - the actual committed mpv property is driven by the
-/// text controllers' listeners, owned by the caller.
+/// online. The steppers ([SubtitleTimingRows]) keep local, UI-only state -
+/// the actual committed mpv property is driven by the text controllers'
+/// listeners, owned by the caller.
 class SubtitleSectionWidget extends StatefulWidget {
   final Player player;
   final List<vid.Video> videos;
@@ -52,9 +52,6 @@ class SubtitleSectionWidget extends StatefulWidget {
 }
 
 class _SubtitleSectionWidgetState extends State<SubtitleSectionWidget> {
-  late int _subDelay = int.tryParse(widget.subDelayController.text) ?? 0;
-  late double _subSpeed = double.tryParse(widget.subSpeedController.text) ?? 1;
-
   @override
   Widget build(BuildContext context) {
     final uniqueSubtitle = buildUniqueSubtitleOptions(
@@ -67,125 +64,9 @@ class _SubtitleSectionWidgetState extends State<SubtitleSectionWidget> {
       padding: const EdgeInsets.symmetric(vertical: ShioriSpace.s8),
       child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.only(left: ShioriSpace.s16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    context.l10n.subtitle_delay_text,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.75),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: context.l10n.refresh,
-                  onPressed: () {
-                    setState(() {
-                      _subDelay = 0;
-                      widget.subDelayController.value = const TextEditingValue(
-                        text: "0",
-                        selection: TextSelection.collapsed(offset: 1),
-                      );
-                      _subSpeed = 1;
-                      widget.subSpeedController.value = const TextEditingValue(
-                        text: "1.00",
-                        selection: TextSelection.collapsed(offset: 4),
-                      );
-                    });
-                  },
-                  icon: Icon(
-                    Symbols.refresh_rounded,
-                    fill: 1,
-                    color: context.shiori.color.fg,
-                    size: 18,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          SettingsStepperRow(
-            label: context.l10n.subtitle_delay,
-            controller: widget.subDelayController,
-            suffix: ' ms',
-            keyboardType: const TextInputType.numberWithOptions(signed: true),
-            onDecrement: () => setState(() {
-              _subDelay -= 50;
-              final text = "$_subDelay";
-              widget.subDelayController.value = TextEditingValue(
-                text: text,
-                selection: TextSelection.collapsed(offset: text.length),
-              );
-            }),
-            onIncrement: () => setState(() {
-              _subDelay += 50;
-              final text = "$_subDelay";
-              widget.subDelayController.value = TextEditingValue(
-                text: text,
-                selection: TextSelection.collapsed(offset: text.length),
-              );
-            }),
-            onSubmitted: (text) {
-              final val = int.tryParse(text);
-              if (val != null) {
-                setState(() {
-                  _subDelay = val;
-                  final str = "$val";
-                  widget.subDelayController.value = TextEditingValue(
-                    text: str,
-                    selection: TextSelection.collapsed(offset: str.length),
-                  );
-                });
-              } else {
-                final str = "$_subDelay";
-                widget.subDelayController.value = TextEditingValue(
-                  text: str,
-                  selection: TextSelection.collapsed(offset: str.length),
-                );
-              }
-            },
-          ),
-          SettingsStepperRow(
-            label: context.l10n.subtitle_speed,
-            controller: widget.subSpeedController,
-            suffix: 'x',
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            onDecrement: () => setState(() {
-              _subSpeed = (_subSpeed - 0.01).clamp(0.1, 10.0);
-              final text = _subSpeed.toStringAsFixed(2);
-              widget.subSpeedController.value = TextEditingValue(
-                text: text,
-                selection: TextSelection.collapsed(offset: text.length),
-              );
-            }),
-            onIncrement: () => setState(() {
-              _subSpeed = (_subSpeed + 0.01).clamp(0.1, 10.0);
-              final text = _subSpeed.toStringAsFixed(2);
-              widget.subSpeedController.value = TextEditingValue(
-                text: text,
-                selection: TextSelection.collapsed(offset: text.length),
-              );
-            }),
-            onSubmitted: (text) {
-              final val = double.tryParse(text);
-              if (val != null) {
-                setState(() {
-                  _subSpeed = val.clamp(0.1, 10.0);
-                  final str = _subSpeed.toStringAsFixed(2);
-                  widget.subSpeedController.value = TextEditingValue(
-                    text: str,
-                    selection: TextSelection.collapsed(offset: str.length),
-                  );
-                });
-              } else {
-                final str = _subSpeed.toStringAsFixed(2);
-                widget.subSpeedController.value = TextEditingValue(
-                  text: str,
-                  selection: TextSelection.collapsed(offset: str.length),
-                );
-              }
-            },
+          SubtitleTimingRows(
+            subDelayController: widget.subDelayController,
+            subSpeedController: widget.subSpeedController,
           ),
           SettingsSectionLabel(context.l10n.tracks),
           ...uniqueSubtitle.map((sub) {
@@ -256,6 +137,155 @@ class _SubtitleSectionWidgetState extends State<SubtitleSectionWidget> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The subtitle section's heading and its delay and speed steppers. Their
+/// own widget, apart from the track list that needs a player.
+class SubtitleTimingRows extends StatefulWidget {
+  final TextEditingController subDelayController;
+  final TextEditingController subSpeedController;
+
+  const SubtitleTimingRows({
+    super.key,
+    required this.subDelayController,
+    required this.subSpeedController,
+  });
+
+  @override
+  State<SubtitleTimingRows> createState() => _SubtitleTimingRowsState();
+}
+
+class _SubtitleTimingRowsState extends State<SubtitleTimingRows> {
+  // The last valid values, put back when the field holds no number.
+  late int _subDelay = int.tryParse(widget.subDelayController.text) ?? 0;
+  late double _subSpeed =
+      parseSubtitleSpeed(widget.subSpeedController.text) ?? 1;
+
+  // A step starts from what the field shows: the player applies a typed
+  // value at once, without a submit (which the iPhone's decimal pad has no
+  // key for), and stepping from the last submitted one overwrote it.
+  void _stepDelay(int step) => setState(() {
+    _subDelay =
+        (int.tryParse(widget.subDelayController.text.trim()) ?? _subDelay) +
+        step;
+    final text = "$_subDelay";
+    widget.subDelayController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  });
+
+  void _stepSpeed(double step) => setState(() {
+    final base = parseSubtitleSpeed(widget.subSpeedController.text);
+    _subSpeed = ((base ?? _subSpeed) + step).clamp(0.1, 10.0);
+    final text = _subSpeed.toStringAsFixed(2);
+    widget.subSpeedController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: ShioriSpace.s16),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  context.l10n.subtitle_delay_text,
+                  // From the theme: the sheet is light in the light theme,
+                  // where a fixed white could not be read.
+                  style: context.shiori.text.row.copyWith(
+                    color: context.shiori.color.fgMuted,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: context.l10n.refresh,
+                onPressed: () {
+                  setState(() {
+                    _subDelay = 0;
+                    widget.subDelayController.value = const TextEditingValue(
+                      text: "0",
+                      selection: TextSelection.collapsed(offset: 1),
+                    );
+                    _subSpeed = 1;
+                    widget.subSpeedController.value = const TextEditingValue(
+                      text: "1.00",
+                      selection: TextSelection.collapsed(offset: 4),
+                    );
+                  });
+                },
+                icon: Icon(
+                  Symbols.refresh_rounded,
+                  fill: 1,
+                  color: context.shiori.color.fg,
+                  size: 18,
+                ),
+              ),
+            ],
+          ),
+        ),
+        SettingsStepperRow(
+          label: context.l10n.subtitle_delay,
+          controller: widget.subDelayController,
+          suffix: ' ms',
+          keyboardType: const TextInputType.numberWithOptions(signed: true),
+          onDecrement: () => _stepDelay(-50),
+          onIncrement: () => _stepDelay(50),
+          onSubmitted: (text) {
+            final val = int.tryParse(text.trim());
+            if (val != null) {
+              setState(() {
+                _subDelay = val;
+                final str = "$val";
+                widget.subDelayController.value = TextEditingValue(
+                  text: str,
+                  selection: TextSelection.collapsed(offset: str.length),
+                );
+              });
+            } else {
+              final str = "$_subDelay";
+              widget.subDelayController.value = TextEditingValue(
+                text: str,
+                selection: TextSelection.collapsed(offset: str.length),
+              );
+            }
+          },
+        ),
+        SettingsStepperRow(
+          label: context.l10n.subtitle_speed,
+          controller: widget.subSpeedController,
+          suffix: 'x',
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onDecrement: () => _stepSpeed(-0.01),
+          onIncrement: () => _stepSpeed(0.01),
+          onSubmitted: (text) {
+            final val = parseSubtitleSpeed(text);
+            if (val != null) {
+              setState(() {
+                _subSpeed = val.clamp(0.1, 10.0);
+                final str = _subSpeed.toStringAsFixed(2);
+                widget.subSpeedController.value = TextEditingValue(
+                  text: str,
+                  selection: TextSelection.collapsed(offset: str.length),
+                );
+              });
+            } else {
+              final str = _subSpeed.toStringAsFixed(2);
+              widget.subSpeedController.value = TextEditingValue(
+                text: str,
+                selection: TextSelection.collapsed(offset: str.length),
+              );
+            }
+          },
+        ),
+      ],
     );
   }
 }

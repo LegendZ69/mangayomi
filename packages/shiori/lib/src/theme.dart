@@ -190,7 +190,19 @@ ThemeData _withTokens(
       // or third-screen cell. Instead, suppress the full-cell highlight and
       // paint the press feedback via ShioriTabSplashFactory strictly inside
       // the indicator's pill bounds.
-      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+      // Focus alone keeps its highlight: a keyboard or a remote has no other
+      // way to tell which tab it is on. Null falls back to the ambient
+      // focusColor (the TV's stronger one); it shows only in traditional
+      // focus mode, never on touch, and spans the cell for want of a way to
+      // narrow it.
+      overlayColor: WidgetStateProperty.resolveWith<Color?>(
+        (states) =>
+            states.contains(WidgetState.focused) &&
+                !states.contains(WidgetState.pressed) &&
+                !states.contains(WidgetState.hovered)
+            ? null
+            : Colors.transparent,
+      ),
       splashFactory: ShioriTabSplashFactory(
         color: colors.fg.withValues(alpha: Alphas.tint),
         height: 32 * density.typeScale,

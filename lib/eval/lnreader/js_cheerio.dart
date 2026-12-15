@@ -5,28 +5,59 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart';
 import 'package:mangayomi/utils/extensions/dom_extensions.dart';
 
+/// How many element handles are kept before the oldest documents are let go.
+const _maxHandles = 5000;
+
 class JsCheerio {
   late JavascriptRuntime runtime;
   final Map<int, Element?> _elements = {};
+  // The document each handle was made from (the key of its root), and the
+  // documents in the order they were loaded, so that the oldest can be let go
+  // without touching the handles of the others.
+  final Map<int, int> _documentOf = {};
+  final List<int> _documents = [];
   int _elementKey = 0;
 
   JsCheerio(this.runtime);
+
+  /// Keeps [element] of [document] and returns its key. Keys only ever grow:
+  /// starting again from 0 after a clean-up made the handles a plugin still
+  /// held answer for elements of another document.
+  int _keep(Element? element, int document) {
+    _elementKey++;
+    _elements[_elementKey] = element;
+    _documentOf[_elementKey] = document;
+    return _elementKey;
+  }
+
+  /// Keeps [elements], which were found from the handle [from].
+  List<int> _keepAll(Iterable<Element> elements, int from) {
+    final document = _documentOf[from]!;
+    return [for (final element in elements) _keep(element, document)];
+  }
 
   void init() {
     runtime.onMessage('load', (dynamic args) {
       final html = args[0];
       final doc = parse(html);
-      if (_elements.length > 5000) {
-        _elements.clear();
-        _elementKey = 0;
+      // Oldest documents first: a plugin that walks chapter pages keeps
+      // using the ones it loaded last.
+      while (_elements.length > _maxHandles && _documents.isNotEmpty) {
+        final oldest = _documents.removeAt(0);
+        _documentOf.removeWhere((key, document) {
+          if (document != oldest) return false;
+          _elements.remove(key);
+          return true;
+        });
       }
-      _elementKey++;
-      _elements[_elementKey] = doc.body;
-      return _elementKey;
+      // A document's root is the first handle of that document.
+      final root = _keep(doc.body, _elementKey + 1);
+      _documents.add(root);
+      return root;
     });
 
     runtime.onMessage('elements_text', (dynamic args) {
-      final keys = (args as List).cast<int>();
+      final keys = (args as List).whereType<int>().toList();
       final buffer = StringBuffer();
       for (var i = 0; i < keys.length; i++) {
         final el = _elements[keys[i]];
@@ -39,7 +70,7 @@ class JsCheerio {
     });
 
     runtime.onMessage('elements_find', (dynamic args) {
-      final keys = (args[0] as List).cast<int>();
+      final keys = (args[0] as List).whereType<int>();
       final selector = args[1] as String;
       final List<int> resultKeys = [];
       for (final key in keys) {
@@ -47,11 +78,7 @@ class JsCheerio {
         if (el != null) {
           final matches = el.select(selector);
           if (matches != null) {
-            for (final match in matches) {
-              _elementKey++;
-              _elements[_elementKey] = match;
-              resultKeys.add(_elementKey);
-            }
+            resultKeys.addAll(_keepAll(matches, key));
           }
         }
       }
@@ -59,16 +86,12 @@ class JsCheerio {
     });
 
     runtime.onMessage('elements_children', (dynamic args) {
-      final keys = (args as List).cast<int>();
+      final keys = (args as List).whereType<int>();
       final List<int> resultKeys = [];
       for (final key in keys) {
         final el = _elements[key];
         if (el != null) {
-          for (final child in el.children) {
-            _elementKey++;
-            _elements[_elementKey] = child;
-            resultKeys.add(_elementKey);
-          }
+          resultKeys.addAll(_keepAll(el.children, key));
         }
       }
       return jsonEncode(resultKeys);
@@ -76,7 +99,10 @@ class JsCheerio {
 
     runtime.onMessage('element_call', (dynamic args) {
       final method = args[0] as String;
-      final key = args[1] as int;
+      // A handle with no key (an empty result wrapped as an element) has no
+      // element, rather than a cast error.
+      final key = args[1];
+      if (key is! int) return null;
       final element = _elements[key];
 
       if (element == null) return null;
@@ -122,63 +148,41 @@ class JsCheerio {
           break;
         case 'children':
           final children = element.children;
-          List<int> keys = [];
-          for (var child in children) {
-            _elementKey++;
-            _elements[_elementKey] = child;
-            keys.add(_elementKey);
-          }
-          result = jsonEncode(keys);
+          result = jsonEncode(_keepAll(children, key));
           break;
         case 'parent':
           final parent = element.parent;
           if (parent != null) {
-            _elementKey++;
-            _elements[_elementKey] = parent;
-            result = _elementKey;
+            result = _keep(parent, _documentOf[key]!);
           }
           break;
         case 'find':
           final selector = methodArgs[0];
           final elements = element.select(selector);
-          List<int> keys = [];
-          for (var el in elements ?? []) {
-            _elementKey++;
-            _elements[_elementKey] = el;
-            keys.add(_elementKey);
-          }
-          result = jsonEncode(keys);
+          result = jsonEncode(_keepAll(elements ?? [], key));
           break;
         case 'first':
           final first = element.children.firstOrNull;
           if (first != null) {
-            _elementKey++;
-            _elements[_elementKey] = first;
-            result = _elementKey;
+            result = _keep(first, _documentOf[key]!);
           }
           break;
         case 'last':
           final last = element.children.lastOrNull;
           if (last != null) {
-            _elementKey++;
-            _elements[_elementKey] = last;
-            result = _elementKey;
+            result = _keep(last, _documentOf[key]!);
           }
           break;
         case 'next':
           final next = element.nextElementSibling;
           if (next != null) {
-            _elementKey++;
-            _elements[_elementKey] = next;
-            result = _elementKey;
+            result = _keep(next, _documentOf[key]!);
           }
           break;
         case 'prev':
           final prev = element.previousElementSibling;
           if (prev != null) {
-            _elementKey++;
-            _elements[_elementKey] = prev;
-            result = _elementKey;
+            result = _keep(prev, _documentOf[key]!);
           }
           break;
         case 'append':
@@ -236,35 +240,27 @@ class Element {
   empty() { this._call("empty"); return this; }
   remove() { this._call("remove"); return this; }
 
-  children() {
-    const keys = JSON.parse(this._call("children"));
+  // The bridge answers null for an element that is gone; that is no
+  // elements rather than a crash.
+  _many(method, args) {
+    const keys = JSON.parse(this._call(method, args) ?? "[]");
     return new ElementCollection(keys.map(k => new Element(k)));
   }
 
-  find(selector) {
-    const keys = JSON.parse(this._call("find", [selector]));
-    return new ElementCollection(keys.map(k => new Element(k)));
+  // A missing neighbour is an empty selection, as in cheerio. Wrapping the
+  // null key made the next call on it fail in Dart.
+  _one(method) {
+    const key = this._call(method);
+    return new ElementCollection(key == null ? [] : [new Element(key)]);
   }
 
-  parent() {
-    return new Element(this._call("parent"));
-  }
-
-  next() {
-    return new Element(this._call("next"));
-  }
-
-  prev() {
-    return new Element(this._call("prev"));
-  }
-
-  first() {
-    return new Element(this._call("first"));
-  }
-
-  last() {
-    return new Element(this._call("last"));
-  }
+  children() { return this._many("children"); }
+  find(selector) { return this._many("find", [selector]); }
+  parent() { return this._one("parent"); }
+  next() { return this._one("next"); }
+  prev() { return this._one("prev"); }
+  first() { return this._one("first"); }
+  last() { return this._one("last"); }
 }
 
 class ElementCollection {
@@ -279,25 +275,36 @@ class ElementCollection {
     return sendMessage("elements_text", JSON.stringify(keys)) ?? "";
   }
 
+  _first() {
+    return this.elements[0] || new Stub();
+  }
+
   html() {
-    return this.first()?.html();
+    return this._first().html();
   }
 
   outerHtml() {
-    return this.first()?.outerHtml();
+    return this._first().outerHtml();
+  }
+
+  val() {
+    return this._first().val();
   }
 
   attr(name) {
-    return this.first()?.attr(name);
+    return this._first().attr(name);
   }
 
   hasClass(cls) {
-    return this.first()?.hasClass(cls);
+    return this._first().hasClass(cls);
   }
 
+  // Callbacks get the element as this too, as cheerio does: plugins write
+  // each(function () { \$(this)... }).
   each(fn) {
     for (let i = 0; i < this.elements.length; i++) {
-      if (fn(i, this.elements[i]) === false) break;
+      const el = this.elements[i];
+      if (fn.call(el, i, el) === false) break;
     }
     return this;
   }
@@ -308,14 +315,23 @@ class ElementCollection {
     return new ElementCollection(el ? [el] : []);
   }
 
+  // As in cheerio, null and undefined are left out and arrays are spread,
+  // so that map(...).get() is the list of values.
   map(fn) {
-    return new ElementCollection(this.elements.map((el, i) => fn(i, el)));
+    const values = [];
+    this.elements.forEach((el, i) => {
+      const value = fn.call(el, i, el);
+      if (value == null) return;
+      if (Array.isArray(value)) values.push(...value);
+      else values.push(value);
+    });
+    return new ElementCollection(values);
   }
 
   filter(fn) {
     return new ElementCollection(this.elements.filter(function (el, i) {
       try {
-        return fn(i, el);
+        return fn.call(el, i, el);
       } catch (_) {
         return false;
       }
@@ -384,33 +400,35 @@ class ElementCollection {
   }
 
   parent() {
-    const parents = this.elements.map(el => new Element(el._call("parent")));
-    return new ElementCollection(parents);
+    return new ElementCollection(this.elements.flatMap(el => el.parent().elements));
   }
 
   next() {
-    const nextEls = this.elements.map(el => new Element(el._call("next")));
-    return new ElementCollection(nextEls);
+    return new ElementCollection(this.elements.flatMap(el => el.next().elements));
   }
 
   prev() {
-    const prevEls = this.elements.map(el => new Element(el._call("prev")));
-    return new ElementCollection(prevEls);
+    return new ElementCollection(this.elements.flatMap(el => el.prev().elements));
   }
 
+  // Selections, as in cheerio: an empty one still has every method.
   first() {
-    return this.get(0);
+    return this.eq(0);
   }
 
   last() {
-    return this.get(this.elements.length - 1);
+    return this.eq(-1);
   }
 
+  // get() is every element (what map(...).get() is for), get(i) one of them.
   get(index) {
-    return this.elements[index] || new Stub();
+    if (index === undefined) return this.elements.slice();
+    return this.elements[index < 0 ? this.elements.length + index : index];
   }
 
-  length() {
+  // A property in cheerio: as a method, \$(".none").length was a function
+  // and so never 0.
+  get length() {
     return this.elements.length;
   }
 
@@ -452,11 +470,14 @@ function load(html) {
     if (input instanceof ElementCollection) {
       return input;
     } else if (input instanceof Element) {
-      return input;
+      // A selection, as in cheerio, so that it has length, each, eq, ...
+      return new ElementCollection([input]);
     } else if (typeof input === "string") {
       return root.find(input); // returns ElementCollection
     } else if (input && input._key) {
       return new ElementCollection([new Element(input._key)]);
+    } else if (input == null) {
+      return new ElementCollection([]);
     } else {
       return new ElementCollection([new Element(input)]);
     }
@@ -477,6 +498,7 @@ function load(html) {
   void dispose() {
     if (_elements.isEmpty) return;
     _elements.clear();
-    _elementKey = 0;
+    _documentOf.clear();
+    _documents.clear();
   }
 }

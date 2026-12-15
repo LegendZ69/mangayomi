@@ -5,6 +5,7 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/history.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/modules/history/providers/isar_providers.dart';
+import 'package:mangayomi/modules/library/providers/isar_providers.dart';
 import 'package:mangayomi/modules/library/widgets/library_entry_utils.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
@@ -78,6 +79,78 @@ List<ContinueEntry> continueEntries(
   return out;
 }
 
+/// [continueEntries] for a whole history, reading no more than the shelf
+/// shows: chapters a batch of rows at a time, most recent first, only for
+/// series still in the library ([libraryIds]), until [limit] series are
+/// found; then those series alone, read afresh so their progress is current.
+/// Reading every row's chapter and series held up each build of the library
+/// for a long history.
+List<ContinueEntry> pickContinueEntries(
+  List<History> history, {
+  required Set<int> libraryIds,
+  required List<Chapter?> Function(List<int> ids) chaptersByIds,
+  required List<Manga?> Function(List<int> ids) mangasByIds,
+  int limit = 12,
+}) {
+  int when(History h) => int.tryParse(h.date ?? '') ?? 0;
+  final rows =
+      history
+          .where(
+            (h) =>
+                h.chapterId != null &&
+                (h.mangaId == null || libraryIds.contains(h.mangaId)),
+          )
+          .toList()
+        ..sort((a, b) => when(b).compareTo(when(a)));
+  final chapterById = <int, Chapter>{};
+  final found = <int>{};
+  var read = 0;
+  while (read < rows.length && found.length < limit) {
+    final batch = rows.skip(read).take(limit).toList();
+    read += batch.length;
+    for (final c in chaptersByIds([
+      for (final h in batch) h.chapterId!,
+    ]).nonNulls) {
+      chapterById[c.id!] = c;
+    }
+    for (final h in batch) {
+      // A row whose chapter is gone shows nothing: look further back.
+      final chapter = chapterById[h.chapterId];
+      if (chapter == null) continue;
+      final mangaId = chapter.mangaId ?? h.mangaId;
+      if (mangaId != null && libraryIds.contains(mangaId)) found.add(mangaId);
+    }
+  }
+  return continueEntries(
+    rows.take(read).toList(),
+    chapterById: chapterById,
+    mangaById: {for (final m in mangasByIds(found.toList()).nonNulls) m.id!: m},
+    limit: limit,
+  );
+}
+
+/// The shelf of a media, worked out again when its history or its library
+/// changes. Not in the shelf's build(): the shelf is rebuilt with the
+/// library screen, on each tab change and each emission of what it watches.
+final continueEntriesProvider = Provider.autoDispose
+    .family<List<ContinueEntry>?, ItemType>((ref, itemType) {
+      final history = ref.watch(
+        getAllHistoryStreamProvider(itemType: itemType),
+      );
+      final library = ref.watch(
+        getAllMangaStreamProvider(categoryId: null, itemType: itemType),
+      );
+      final rows = history.value;
+      final favourites = library.value;
+      if (rows == null || favourites == null) return null;
+      return pickContinueEntries(
+        rows,
+        libraryIds: {for (final m in favourites) ?m.id},
+        chaptersByIds: chapterRepository.getAllByIds,
+        mangasByIds: mangaRepository.getAllByIds,
+      );
+    });
+
 /// "Continue" at the top of a library: the series in progress for this
 /// media, one tap from the reader. Renders nothing when there is none.
 class ContinueShelf extends ConsumerWidget {
@@ -90,30 +163,7 @@ class ContinueShelf extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!ref.watch(continueShelfProvider)) return const SizedBox.shrink();
-    final history = ref.watch(getAllHistoryStreamProvider(itemType: itemType));
-    final entries = history.whenOrNull(
-      data: (rows) {
-        final chapterIds = rows.map((h) => h.chapterId).nonNulls.toList();
-        final chapterById = {
-          for (final c in chapterRepository.getAllByIds(chapterIds).nonNulls)
-            c.id!: c,
-        };
-        final mangaIds = chapterById.values
-            .map((c) => c.mangaId)
-            .nonNulls
-            .toSet()
-            .toList();
-        final mangaById = {
-          for (final m in mangaRepository.getAllByIds(mangaIds).nonNulls)
-            m.id!: m,
-        };
-        return continueEntries(
-          rows,
-          chapterById: chapterById,
-          mangaById: mangaById,
-        );
-      },
-    );
+    final entries = ref.watch(continueEntriesProvider(itemType));
     if (entries == null || entries.isEmpty) return const SizedBox.shrink();
 
     final tokens = context.shiori;
@@ -160,6 +210,8 @@ class ContinueShelf extends ConsumerWidget {
             separatorBuilder: (_, _) => const SizedBox(width: ShioriSpace.s12),
             itemBuilder: (context, i) {
               final e = entries[i];
+              void openDetail() =>
+                  context.push('/manga-reader/detail', extra: e.manga.id);
               return SizedBox(
                 width: _coverWidth,
                 child: ShioriCoverTile(
@@ -169,8 +221,9 @@ class ContinueShelf extends ConsumerWidget {
                     title: e.manga.name ?? '',
                     progress: e.progress,
                     onTap: () => e.chapter.pushToReaderView(context),
-                    onLongPress: () =>
-                        context.push('/manga-reader/detail', extra: e.manga.id),
+                    onLongPress: openDetail,
+                    // A mouse has no long press: the right click stands in.
+                    onSecondaryTap: openDetail,
                   ),
                 ),
               );

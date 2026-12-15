@@ -454,6 +454,10 @@ class AppLocalizationsTh extends AppLocalizations {
   String get migrate_confirm => 'ย้ายไปยังแหล่งอื่น';
 
   @override
+  String get migrate_no_chapters =>
+      'No chapters found here, so what you read and bookmarked can\'t be carried over.';
+
+  @override
   String get clean_database => 'ล้างฐานข้อมูล';
 
   @override
@@ -831,6 +835,17 @@ class AppLocalizationsTh extends AppLocalizations {
   String get in_library => 'ในชั้นหนังสือ';
 
   @override
+  String category_and_more(String name, int count) {
+    return '$name +$count';
+  }
+
+  @override
+  String get added_to_library => 'Added to library';
+
+  @override
+  String get removed_from_library => 'Removed from library';
+
+  @override
   String get filter_scanlator_groups => 'ตังกรองกลุ่มนักสแกน';
 
   @override
@@ -946,6 +961,24 @@ class AppLocalizationsTh extends AppLocalizations {
   String get share => 'แชร์';
 
   @override
+  String get copy_link => 'Copy link';
+
+  @override
+  String get link_copied => 'Link copied';
+
+  @override
+  String get show_in_finder => 'Show in Finder';
+
+  @override
+  String get show_in_file_explorer => 'Show in File Explorer';
+
+  @override
+  String get show_in_file_manager => 'Show in file manager';
+
+  @override
+  String get no_longer_on_disk => 'This is no longer on disk';
+
+  @override
   String n_chapters(Object n) {
     return '$n ตอน';
   }
@@ -1054,6 +1087,89 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get import_files => 'ไฟล์';
+
+  @override
+  String get import_folder => 'Folder';
+
+  @override
+  String get import_folder_of_images => 'or a folder of images';
+
+  @override
+  String import_files_count(int count) {
+    return '$count files';
+  }
+
+  @override
+  String import_as_separate_series(int count) {
+    return '$count separate series';
+  }
+
+  @override
+  String get import_as_separate_series_subtitle =>
+      'One series per file, named after the file';
+
+  @override
+  String get import_as_one_series => 'One series';
+
+  @override
+  String import_as_one_series_subtitle(int count, String name) {
+    return 'All $count files in it, named after $name';
+  }
+
+  @override
+  String import_done_series(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count series imported',
+      one: '1 series imported',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String import_done_chapters(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count chapters added',
+      one: '1 chapter added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String import_done_episodes(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count episodes added',
+      one: '1 episode added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String import_skipped_existing(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count files were already imported and were skipped',
+      one: '1 file was already imported and was skipped',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String import_failed_files(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count files could not be imported',
+      one: '1 file could not be imported',
+    );
+    return '$_temp0';
+  }
 
   @override
   String get split_epub_chapters => 'แบ่งออกเป็นบท';
@@ -1335,6 +1451,10 @@ class AppLocalizationsTh extends AppLocalizations {
   String get no_new_updates_available => 'ยังไม่มีอัพเดทใหม่พร้อมใช้งาน';
 
   @override
+  String get update_check_failed =>
+      'Couldn\'t check for updates. Try again later.';
+
+  @override
   String get uninstall => 'ถอนการติดตั้ง';
 
   @override
@@ -1399,6 +1519,27 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get image_loading_error => 'ไม่สามารถโหลดรูปภาพนี้ได้';
+
+  @override
+  String get image_error_server_not_running =>
+      'The extension server is not running.';
+
+  @override
+  String get image_error_server_restarted =>
+      'The extension server was restarted after this chapter was opened. Reload the chapter.';
+
+  @override
+  String image_error_source_answer(String detail) {
+    return 'The source answered: $detail';
+  }
+
+  @override
+  String image_error_http_status(int code) {
+    return 'The server answered HTTP $code.';
+  }
+
+  @override
+  String get image_error_network => 'The connection failed.';
 
   @override
   String get add_episodes => 'เพิ่มตอน';
@@ -1547,6 +1688,11 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get automatic_backups => 'สำรองอัตโนมัติ';
+
+  @override
+  String auto_backup_failed(Object error) {
+    return 'Automatic backup failed: $error';
+  }
 
   @override
   String get backup_frequency => 'ความถี่การสำรอง';
@@ -1741,6 +1887,11 @@ class AppLocalizationsTh extends AppLocalizations {
   String get update_library => 'อัพเดทชั้นหนังสือ';
 
   @override
+  String update_category(String name) {
+    return 'Update “$name”';
+  }
+
+  @override
   String updating_library(Object cur, Object failed, Object max) {
     return 'กำลังอัพเดทชั้นหนังสือ ($cur / $max) - ล้มเหลว: $failed';
   }
@@ -1791,7 +1942,16 @@ class AppLocalizationsTh extends AppLocalizations {
   String get picture_saved => 'จัดเก็บรูปแล้ว';
 
   @override
+  String get picture_save_failed => 'Couldn\'t save the picture';
+
+  @override
+  String get screenshot_failed => 'Couldn\'t take a screenshot of this frame';
+
+  @override
   String get cover_updated => 'อัพเดทภาพปกแล้ว';
+
+  @override
+  String get tracker_entry_no_cover => 'This entry has no cover';
 
   @override
   String get include_subtitles => 'รวมคำบรรยาย';
@@ -2440,6 +2600,150 @@ class AppLocalizationsTh extends AppLocalizations {
   String get rescan_local_folder => 'สแกนโฟลเดอร์ในเครื่องทั้งหมดอีกครั้งทันที';
 
   @override
+  String get auto_add_local_series => 'Add new local series to the library';
+
+  @override
+  String get auto_add_local_series_subtitle =>
+      'Otherwise they wait in Browse, under Local source';
+
+  @override
+  String get local_scan_report => 'Local folders scan';
+
+  @override
+  String get local_scan_details => 'Details';
+
+  @override
+  String local_scan_summary_added(int series, int chapters) {
+    String _temp0 = intl.Intl.pluralLogic(
+      chapters,
+      locale: localeName,
+      other: '$chapters chapters',
+      one: '1 chapter',
+    );
+    return '$series series and $_temp0 added';
+  }
+
+  @override
+  String local_scan_summary_removed(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count missing series removed',
+      one: '1 missing series removed',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String local_scan_summary_skipped(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count folders skipped',
+      one: '1 folder skipped',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String local_scan_summary_missing(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count series are no longer on disk',
+      one: '1 series is no longer on disk',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String local_scan_summary_unavailable(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count local folders are unavailable',
+      one: '1 local folder is unavailable',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get local_scan_nothing_new => 'Local folders are up to date';
+
+  @override
+  String get local_scan_nothing_new_hint =>
+      'Put a folder per series, or an archive, a video or an EPUB on its own, in a local folder and scan again.';
+
+  @override
+  String local_scan_last(String time, int series, int skipped) {
+    return 'Last scan $time · $series series · $skipped skipped';
+  }
+
+  @override
+  String get local_scan_section_added => 'Added';
+
+  @override
+  String get local_scan_section_skipped => 'Skipped';
+
+  @override
+  String get local_scan_section_missing => 'No longer on disk';
+
+  @override
+  String get local_scan_section_unavailable => 'Unavailable folders';
+
+  @override
+  String get local_scan_reason_folder_not_found =>
+      'This local folder was not found. Is its drive connected?';
+
+  @override
+  String get local_scan_reason_folder_unreadable =>
+      'This local folder is empty or could not be read';
+
+  @override
+  String local_scan_unavailable_series(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count series cannot be opened',
+      one: '1 series cannot be opened',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get local_scan_reason_empty => 'The folder is empty';
+
+  @override
+  String get local_scan_reason_no_content =>
+      'No images, archives, videos or EPUB files';
+
+  @override
+  String get local_scan_reason_too_few_images => 'Fewer than two page images';
+
+  @override
+  String get local_scan_reason_nested =>
+      'Its files are more than one folder deep';
+
+  @override
+  String local_scan_reason_unreadable(String error) {
+    return 'Could not be read: $error';
+  }
+
+  @override
+  String get add_all_to_library => 'Add all to library';
+
+  @override
+  String local_scan_added_to_library(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count series added to the library',
+      one: '1 series added to the library',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get default_download_destination => 'ตำแหน่งดาวน์โหลดเริ่มต้น';
 
   @override
@@ -2534,6 +2838,10 @@ class AppLocalizationsTh extends AppLocalizations {
   String get video_list_empty => 'รายการวิดีโอว่างเปล่า';
 
   @override
+  String get video_ended_early =>
+      'The video stopped before its end. Your place is saved.';
+
+  @override
   String playback_speed_multiplier(Object value) {
     return 'x$value';
   }
@@ -2582,6 +2890,16 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get remember_player_brightness => 'จำความสว่าง';
+
+  @override
+  String get remember_player_speed => 'Remember speed';
+
+  @override
+  String get remember_player_speed_subtitle =>
+      'Start each episode at the speed the last one ended with.';
+
+  @override
+  String get player_controls_hide_delay => 'Hide the controls after';
 
   @override
   String get dns_over_https => 'DNS-over-HTTPS (DoH)';
@@ -2948,7 +3266,66 @@ class AppLocalizationsTh extends AppLocalizations {
   String get stop => 'หยุด';
 
   @override
+  String get start_server => 'Start server';
+
+  @override
+  String get stop_server => 'Stop server';
+
+  @override
+  String get restart_server => 'Restart server';
+
+  @override
+  String extension_server_running_on_port(int port) {
+    return 'Running on port $port';
+  }
+
+  @override
+  String get extension_server_not_running => 'Not running';
+
+  @override
+  String extension_server_started_at(String time, String file) {
+    return 'Started $time · $file';
+  }
+
+  @override
+  String get extension_server_leftover => 'Left over from an earlier session';
+
+  @override
+  String get extension_server_external => 'Not started by Mangayomi';
+
+  @override
+  String get extension_server_jar_changed =>
+      'The server file changed after this server started. Restart to use it.';
+
+  @override
+  String extension_server_restarted(int port) {
+    return 'Extension server restarted on port $port';
+  }
+
+  @override
+  String get extension_server_start_failed =>
+      'The extension server did not start. Check the Java and server files.';
+
+  @override
+  String get extension_server_stop_failed =>
+      'The extension server is still running. It could not be stopped.';
+
+  @override
+  String get extension_server_not_running_banner =>
+      'The extension server is not running, so Mihon extensions cannot load.';
+
+  @override
+  String get extension_server_replaced_leftover =>
+      'An extension server left running by an earlier session was replaced.';
+
+  @override
   String get webview => 'Webview';
+
+  @override
+  String get webview_open_app_title => 'Open this link in another app?';
+
+  @override
+  String get webview_open_app => 'Open';
 
   @override
   String get tts => 'ข้อความเป็นเสียง';
@@ -3270,6 +3647,10 @@ class AppLocalizationsTh extends AppLocalizations {
   String get roll_back_done => 'ย้อนกลับไปยังสแนปช็อตก่อนหน้าเรียบร้อยแล้ว';
 
   @override
+  String get roll_back_from_data_and_storage =>
+      'To roll back, use Roll back last change in Data and storage.';
+
+  @override
   String get restoring_backup => 'กำลังกู้คืนคลัง…';
 
   @override
@@ -3418,6 +3799,10 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get error_reports_copied => 'คัดลอกไปยังคลิปบอร์ดแล้ว';
+
+  @override
+  String get error_reports_link_copied =>
+      'Couldn\'t open the browser. The link to the report is on the clipboard.';
 
   @override
   String get error_reports_clear => 'ล้าง';
@@ -3584,8 +3969,67 @@ class AppLocalizationsTh extends AppLocalizations {
       'เปิดใช้งานแหล่งที่มา NSFW ในการตั้งค่าการเรียกดูเพื่อค้นหา';
 
   @override
+  String get global_search_all_switched_off =>
+      'Every source you have for this is in a language that is switched off.';
+
+  @override
+  String get global_search_all_switched_off_hint =>
+      'Turn a language back on with the filter button on the Sources tab.';
+
+  @override
   String get missing_source_check_result_message =>
       'รายการเหล่านี้เชื่อมโยงกับแหล่งที่มาที่ไม่ได้ติดตั้ง แตะเพื่อย้ายหรือติดตั้งส่วนขยาย';
+
+  @override
+  String get check_downloads => 'Check downloads';
+
+  @override
+  String get check_downloads_subtitle =>
+      'Compare what is marked as downloaded with the files on disk and fix the marks that are wrong, for instance after restoring a backup made on another device.';
+
+  @override
+  String check_downloads_all_good(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'All $count downloads are on disk',
+      one: 'The one download is on disk',
+      zero: 'Nothing is marked as downloaded',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get check_downloads_fix_title => 'Fix the downloaded marks?';
+
+  @override
+  String check_downloads_fix_message(int missing, int found) {
+    String _temp0 = intl.Intl.pluralLogic(
+      missing,
+      locale: localeName,
+      other: '$missing chapters marked as downloaded are no longer on disk. ',
+      one: '1 chapter marked as downloaded is no longer on disk. ',
+      zero: '',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      found,
+      locale: localeName,
+      other: '$found chapters found on disk are not marked. ',
+      one: '1 chapter found on disk is not marked. ',
+      zero: '',
+    );
+    return '$_temp0${_temp1}No file is deleted.';
+  }
+
+  @override
+  String get check_downloads_fix => 'Fix';
+
+  @override
+  String get check_downloads_done => 'Downloaded marks fixed';
+
+  @override
+  String get check_downloads_unreachable =>
+      'The download folder can\'t be reached, so nothing was changed.';
 
   @override
   String get related_titles => 'เรื่องที่เกี่ยวข้อง';
@@ -4088,6 +4532,19 @@ class AppLocalizationsTh extends AppLocalizations {
   }
 
   @override
+  String queue_chapters_confirm_title(int count) {
+    return 'Queue $count chapters?';
+  }
+
+  @override
+  String queue_chapters_confirm_message(int series) {
+    return 'The unread chapters of $series series. They download in the order of the queue.';
+  }
+
+  @override
+  String get nothing_to_download => 'Nothing left to download';
+
+  @override
   String n_selected(int count) {
     return 'เลือก $count รายการ';
   }
@@ -4252,6 +4709,46 @@ class AppLocalizationsTh extends AppLocalizations {
   }
 
   @override
+  String library_update_found_chapters(int chapters, int series) {
+    String _temp0 = intl.Intl.pluralLogic(
+      chapters,
+      locale: localeName,
+      other: '$chapters new chapters',
+      one: '1 new chapter',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      series,
+      locale: localeName,
+      other: '$series series',
+      one: '1 series',
+    );
+    return '$_temp0 in $_temp1';
+  }
+
+  @override
+  String library_update_found_episodes(int episodes, int series) {
+    String _temp0 = intl.Intl.pluralLogic(
+      episodes,
+      locale: localeName,
+      other: '$episodes new episodes',
+      one: '1 new episode',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      series,
+      locale: localeName,
+      other: '$series series',
+      one: '1 series',
+    );
+    return '$_temp0 in $_temp1';
+  }
+
+  @override
+  String get library_update_no_new_chapters => 'No new chapters';
+
+  @override
+  String get library_update_no_new_episodes => 'No new episodes';
+
+  @override
   String get sort_ascending => 'จากน้อยไปมาก';
 
   @override
@@ -4393,6 +4890,12 @@ class AppLocalizationsTh extends AppLocalizations {
 
   @override
   String get shortcut_show => 'แสดงแป้นพิมพ์ลัดเหล่านี้';
+
+  @override
+  String get shortcut_find => 'Search this screen';
+
+  @override
+  String get shortcut_close => 'Close the search or the selection';
 
   @override
   String get color_red => 'แดง';
@@ -4856,5 +5359,265 @@ class AppLocalizationsTh extends AppLocalizations {
   @override
   String sync_rows_not_sent(String items) {
     return 'These items are too long to sync and were left out: $items';
+  }
+
+  @override
+  String get update_repository => 'Update repository';
+
+  @override
+  String get update_repository_custom => 'Custom repository';
+
+  @override
+  String get update_repository_custom_hint => 'owner/repo';
+
+  @override
+  String get update_repository_invalid =>
+      'Enter a repository in owner/repo format.';
+
+  @override
+  String get update_branch => 'Tracked branch';
+
+  @override
+  String get update_branch_custom => 'Custom branch';
+
+  @override
+  String get update_branch_custom_hint => 'Branch name';
+
+  @override
+  String get update_branch_invalid => 'Enter a valid branch name.';
+
+  @override
+  String get update_channel => 'Update channel';
+
+  @override
+  String get update_channel_releases => 'Releases';
+
+  @override
+  String get update_channel_pre_releases => 'Pre-releases';
+
+  @override
+  String get update_channel_latest_commits => 'Latest commits';
+
+  @override
+  String get check_for_latest_commit => 'Check for latest commit';
+
+  @override
+  String get checking_for_latest_commit => 'Checking for latest commit…';
+
+  @override
+  String get no_new_commits_available => 'Already at the latest commit';
+
+  @override
+  String get new_commit_available => 'New commit available';
+
+  @override
+  String get commit_check_failed => 'Couldn\'t check commits.';
+
+  @override
+  String get update_current_commit => 'Current commit';
+
+  @override
+  String get update_latest_commit => 'Latest commit';
+
+  @override
+  String update_commits_ahead(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count commits ahead',
+      one: '1 commit ahead',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String update_commits_behind(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count commits behind',
+      one: '1 commit behind',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get update_commit_unknown => 'Not embedded';
+
+  @override
+  String get update_commit_dialog_title => 'Newer commits available';
+
+  @override
+  String get update_commit_hint =>
+      'These commits are ahead on the tracked branch. Review the changes on GitHub or install the latest release if available.';
+
+  @override
+  String update_commit_install_release(String version) {
+    return 'Install v$version';
+  }
+
+  @override
+  String get update_view_changes => 'View changes';
+
+  @override
+  String get update_view_ci_build => 'View CI build';
+
+  @override
+  String get update_dismiss_commit => 'Skip this commit';
+
+  @override
+  String get update_hint_install_desktop =>
+      'The app downloads the update, installs it, and restarts automatically. Your library stays as it is.';
+
+  @override
+  String get update_hint_install_desktop_package =>
+      'The app downloads the update package and opens the system installer. Your library stays as it is.';
+
+  @override
+  String get update_installing_desktop => 'Installing update and restarting…';
+
+  @override
+  String get update_desktop_write_failed => 'Couldn\'t write the update file.';
+
+  @override
+  String update_desktop_install_failed(String error) {
+    return 'Couldn\'t install the update: $error';
+  }
+
+  @override
+  String get update_desktop_opened_installer =>
+      'Installer opened. Finish the update in the opened window.';
+
+  @override
+  String get version_history => 'Version history';
+
+  @override
+  String get version_history_subtitle => 'Releases and recent commits';
+
+  @override
+  String get version_history_releases => 'Releases';
+
+  @override
+  String get version_history_commits => 'Commits';
+
+  @override
+  String get version_history_no_releases => 'No releases found';
+
+  @override
+  String get version_history_no_releases_hint =>
+      'This repository hasn\'t published any releases yet. Check the Commits tab or switch repositories.';
+
+  @override
+  String get version_history_no_commits => 'No commits found';
+
+  @override
+  String get version_history_current_badge => 'Current';
+
+  @override
+  String get version_history_latest_badge => 'Latest';
+
+  @override
+  String get version_history_ahead_badge => 'New';
+
+  @override
+  String get version_history_install => 'Install';
+
+  @override
+  String get version_history_reinstall => 'Reinstall';
+
+  @override
+  String get version_history_update => 'Update';
+
+  @override
+  String version_history_reinstall_confirm_title(String version) {
+    return 'Install v$version?';
+  }
+
+  @override
+  String version_history_reinstall_confirm_message(
+    String current,
+    String target,
+  ) {
+    return 'Your installed version is v$current. Installing v$target will replace the current app.';
+  }
+
+  @override
+  String get version_history_view_on_github => 'View on GitHub';
+
+  @override
+  String get version_history_commit_copied => 'Commit hash copied';
+
+  @override
+  String get version_history_copy_sha => 'Copy hash';
+
+  @override
+  String version_history_ahead_summary(int count, String branch) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count commits ahead on $branch',
+      one: '1 commit ahead on $branch',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String version_history_up_to_date_summary(String branch) {
+    return 'Up to date on $branch';
+  }
+
+  @override
+  String update_error_repo_not_found(String repo) {
+    return 'Repository not found on GitHub ($repo).';
+  }
+
+  @override
+  String update_error_repo_or_branch_not_found(String repo, String branch) {
+    return 'Repository or branch not found on GitHub ($repo · $branch).';
+  }
+
+  @override
+  String update_error_branch_not_found(String repo, String branch) {
+    return 'Branch “$branch” was not found in $repo.';
+  }
+
+  @override
+  String get update_error_rate_limited =>
+      'GitHub API rate limit reached. Try again later.';
+
+  @override
+  String update_error_rate_limited_until(String time) {
+    return 'GitHub API rate limit reached. Try again after $time.';
+  }
+
+  @override
+  String get update_error_network =>
+      'Couldn\'t connect to GitHub. Check your internet connection.';
+
+  @override
+  String get update_change_repository => 'Change repository';
+
+  @override
+  String get update_change_branch => 'Change branch';
+
+  @override
+  String get update_commit_hint_in_app =>
+      'Downloads this commit, builds the update locally, and restarts the app automatically. Your library stays as it is.';
+
+  @override
+  String get update_source_downloading => 'Downloading source…';
+
+  @override
+  String get update_source_extracting => 'Extracting source…';
+
+  @override
+  String get update_source_fetching_deps => 'Fetching dependencies…';
+
+  @override
+  String get update_source_building => 'Building update…';
+
+  @override
+  String update_source_failed(String error) {
+    return 'Couldn\'t build the update: $error';
   }
 }

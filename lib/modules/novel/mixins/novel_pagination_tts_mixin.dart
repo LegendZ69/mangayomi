@@ -7,6 +7,7 @@ import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/novel/novel_reader_controller_provider.dart';
 import 'package:mangayomi/modules/novel/tts/novel_tts_service.dart';
+import 'package:mangayomi/modules/novel/utils/chapter_edges.dart';
 import 'package:mangayomi/modules/novel/utils/novel_paginator.dart';
 import 'package:mangayomi/modules/novel/widgets/novel_html_content.dart';
 import 'package:mangayomi/src/rust/api/epub.dart';
@@ -48,6 +49,10 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
   bool? _cachedPaginationRemoveExtraSpacing;
   TextAlign? _cachedPaginationTextAlign;
 
+  /// Whether the reader stands at the end of the chapter: the scroll at its
+  /// end, or the empty page after the last one. Shows the next chapter pill.
+  final ValueNotifier<bool> atChapterEnd = ValueNotifier(false);
+
   // ── TTS State ─────────────────────────────────────────────────────────────
   bool get ttsSupported => !Platform.isLinux;
   bool showTts = false;
@@ -65,6 +70,10 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
 
   void initTtsSubscriptions() {
     _ttsIndexSub = NovelTtsService.instance.paragraphIndexStream.listen((i) {
+      // stop() rewinds the service to paragraph 0 and says so here. That is
+      // no paragraph being read: followed, it took the reader back to the
+      // top of the chapter, the position leaving then saved.
+      if (NovelTtsService.instance.state == TtsState.stopped) return;
       ttsProgress.value = (paragraph: i, wordStart: -1, wordEnd: -1);
       scrollToTtsParagraph(i);
       if (lastEffectivePageMode == PageMode.doublePage &&
@@ -98,7 +107,11 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
     if (!readerMode.isContinuous &&
         cachedPagination != null &&
         cachedPagination!.pageCount > 0) {
-      final progress = lastEffectivePageMode == PageMode.doublePage
+      // Left from the end page: read to the end, also a chapter of a single
+      // page or spread, whose own progress is 0.
+      final progress = atChapterEnd.value
+          ? 1.0
+          : lastEffectivePageMode == PageMode.doublePage
           ? cachedPagination!.progressForSpread(currentSpreadIndex)
           : cachedPagination!.progressForPage(currentSpreadIndex);
       offset = progress * (maxOffset > 0 ? maxOffset : 100);
@@ -108,6 +121,7 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
 
   void disposePaginationAndTts() {
     spreadController.dispose();
+    atChapterEnd.dispose();
     _ttsIndexSub?.cancel();
     _ttsStateSub?.cancel();
     _ttsWordSub?.cancel();
@@ -137,6 +151,8 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
     final prevReaderMode = lastReaderMode ?? readerMode;
     if (prevEffectiveMode != effectivePageMode ||
         prevReaderMode != readerMode) {
+      // The new layout says again where the reader stands once it is built.
+      atChapterEnd.value = false;
       if (!readerMode.isContinuous) {
         autoScroll.value = false;
         stopAutoScroll();
@@ -163,8 +179,12 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
           }
         });
       } else {
+        // The pages only say where the reader was when it was paged: kept
+        // from an earlier paged spell, they are not where it is now.
         final progress =
-            cachedPagination != null && cachedPagination!.pageCount > 0
+            !prevReaderMode.isContinuous &&
+                cachedPagination != null &&
+                cachedPagination!.pageCount > 0
             ? (prevEffectiveMode == PageMode.doublePage
                   ? cachedPagination!.progressForSpread(currentSpreadIndex)
                   : cachedPagination!.progressForPage(currentSpreadIndex))
@@ -181,9 +201,11 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
           }
         });
       }
-      lastEffectivePageMode = effectivePageMode;
-      lastReaderMode = readerMode;
     }
+    // On every build, the first included: the spread mapping on leaving, the
+    // TTS page follow and the next mode change all read these.
+    lastEffectivePageMode = effectivePageMode;
+    lastReaderMode = readerMode;
   }
 
   Widget buildPaginatedSpreadView({
@@ -217,6 +239,22 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
             _cachedPaginationFontFamily != fontFamily ||
             _cachedPaginationRemoveExtraSpacing != removeExtraSpacing ||
             _cachedPaginationTextAlign != textAlignEnum) {
+          // Repaginated (font size, rotation) on the end page: the page count
+          // changes under it, so it moves to the new end page, where the
+          // reader was, rather than onto a page of text it never turned to.
+          if (cachedPagination != null && atChapterEnd.value) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !spreadController.hasClients) return;
+              final pages = cachedPagination;
+              if (pages == null) return;
+              final endPage = isDouble ? pages.spreadCount : pages.pageCount;
+              // The end page leaves currentSpreadIndex alone, so it is moved
+              // to the new last page here: the old index would save a lower
+              // progress on leaving, and unmark a chapter read to its end.
+              currentSpreadIndex = endPage > 0 ? endPage - 1 : 0;
+              spreadController.jumpToPage(endPage);
+            });
+          }
           cachedPagination = NovelPaginator.paginate(
             htmlContent: htmlData,
             pageWidth: singlePageWidth,
@@ -264,8 +302,22 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
           color: parsedBackgroundColor,
           child: PageView.builder(
             controller: spreadController,
-            itemCount: totalCount,
-            onPageChanged: (pageIndex) {
+            // One more: the empty end page the next chapter pill stands on.
+            itemCount: totalCount + 1,
+            onPageChanged: (index) {
+              final (:atEnd, page: pageIndex) = chapterEndPage(
+                index,
+                totalCount,
+              );
+              atChapterEnd.value = atEnd;
+              // The progress, the slider and the saved position stay on the
+              // last real page. Turning onto the end page reads the chapter
+              // to its end, which a chapter of one page or spread (progress
+              // 0) never reaches otherwise.
+              if (atEnd) {
+                readerController.setChapterOffset(1, 1, true);
+                return;
+              }
               currentSpreadIndex = pageIndex;
               final progress = isDouble
                   ? pagination.progressForSpread(pageIndex)
@@ -276,6 +328,8 @@ mixin NovelPaginationAndTtsMixin<T extends ConsumerStatefulWidget>
               rebuildDetail.add(offset);
             },
             itemBuilder: (context, index) {
+              // The page colour comes from the container behind.
+              if (index >= totalCount) return const SizedBox.expand();
               if (isDouble) {
                 final leftHtml = pagination.leftPageForSpread(index);
                 final rightHtml = pagination.rightPageForSpread(index);

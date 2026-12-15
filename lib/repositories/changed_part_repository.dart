@@ -140,6 +140,25 @@ class ChangedPartRepository {
     }
   }
 
+  /// Deletes [sent], the entries a sync read and uploaded, from the outbox.
+  /// The sync takes a while: an entry recorded meanwhile has not been sent
+  /// and is kept, as is one recorded again (add() refreshes it in place).
+  Future<void> clearSent(List<ChangedPart> sent) => dbWriteQueue.run(
+    () => isar.writeTxn(() async {
+      final current = await isar.changedParts.getAll([
+        for (final part in sent) part.id!,
+      ]);
+      await isar.changedParts.deleteAll([
+        for (var i = 0; i < sent.length; i++)
+          if (current[i] case final part?
+              when part.clientDate == sent[i].clientDate &&
+                  part.clientId == sent[i].clientId &&
+                  part.data == sent[i].data)
+            part.id!,
+      ]);
+    }),
+  );
+
   void clearAll(bool txn) {
     if (txn) {
       dbWriteQueue.run(
@@ -151,40 +170,38 @@ class ChangedPartRepository {
   }
 
   Future<void> backfillMissingClientIds(int Function() generateId) async {
-    final categories = isar.categorys.filter().clientIdIsNull().findAllSync();
-    final mangas = isar.mangas.filter().clientIdIsNull().findAllSync();
-    final chapters = isar.chapters.filter().clientIdIsNull().findAllSync();
-    final tracks = isar.tracks.filter().clientIdIsNull().findAllSync();
-    final histories = isar.historys.filter().clientIdIsNull().findAllSync();
-    final updates = isar.updates.filter().clientIdIsNull().findAllSync();
-
-    if (categories.isEmpty &&
-        mangas.isEmpty &&
-        chapters.isEmpty &&
-        tracks.isEmpty &&
-        histories.isEmpty &&
-        updates.isEmpty) {
+    if (isar.categorys.where().clientIdIsNull().isEmptySync() &&
+        isar.mangas.where().clientIdIsNull().isEmptySync() &&
+        isar.chapters.where().clientIdIsNull().isEmptySync() &&
+        isar.tracks.where().clientIdIsNull().isEmptySync() &&
+        isar.historys.where().clientIdIsNull().isEmptySync() &&
+        isar.updates.where().clientIdIsNull().isEmptySync()) {
       return;
     }
 
+    // Read again in the transaction: a write queued before this one, a
+    // refresh or the reader, would otherwise be put back as it was.
     await dbWriteQueue.run(() {
       isar.writeTxnSync(() {
-        for (final row in categories) {
+        for (final row
+            in isar.categorys.where().clientIdIsNull().findAllSync()) {
           isar.categorys.putSync(row..clientId = generateId());
         }
-        for (final row in mangas) {
+        for (final row in isar.mangas.where().clientIdIsNull().findAllSync()) {
           isar.mangas.putSync(row..clientId = generateId());
         }
-        for (final row in chapters) {
+        for (final row
+            in isar.chapters.where().clientIdIsNull().findAllSync()) {
           isar.chapters.putSync(row..clientId = generateId());
         }
-        for (final row in tracks) {
+        for (final row in isar.tracks.where().clientIdIsNull().findAllSync()) {
           isar.tracks.putSync(row..clientId = generateId());
         }
-        for (final row in histories) {
+        for (final row
+            in isar.historys.where().clientIdIsNull().findAllSync()) {
           isar.historys.putSync(row..clientId = generateId());
         }
-        for (final row in updates) {
+        for (final row in isar.updates.where().clientIdIsNull().findAllSync()) {
           isar.updates.putSync(row..clientId = generateId());
         }
       });

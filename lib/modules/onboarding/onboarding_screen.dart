@@ -136,10 +136,10 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
     // Back has to be claimed from the binding, not from a route or a Router.
     // This screen replaces MaterialApp.builder's child, which puts it above
     // both the router and its Navigator, so a PopScope never sees the press
-    // and BackButtonListener cannot find a Router to ask. Observers are
-    // offered the press in reverse order of registration, and this one
-    // registers after the router, so it gets first refusal for as long as it
-    // is on screen.
+    // unless didPopRoute hands it over, and BackButtonListener cannot find a
+    // Router to ask. Observers are offered the press in reverse order of
+    // registration, and this one registers after the router, so it gets first
+    // refusal for as long as it is on screen.
     WidgetsBinding.instance.addObserver(this);
     // The very first question is asked in the reader's language when the
     // app speaks it, not in English.
@@ -169,10 +169,18 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
   /// Always handled, so back never reaches the router underneath and pops from
   /// behind a first run that is still going. On the first step there is
   /// nothing behind it, so it does nothing and Skip stays the way out.
+  ///
+  /// Handed to this screen's own Navigator, so a dialog the restore flow put
+  /// up is closed first; with none, the route's PopScope steps back.
   @override
   Future<bool> didPopRoute() async {
-    if (!_adding && _step != _firstStep) _back();
+    if (mounted) await Navigator.of(context).maybePop();
     return true;
+  }
+
+  /// What the PopScope does with a back press that reached the page itself.
+  void _onBackOnPage() {
+    if (!_adding && _step != _firstStep) _back();
   }
 
   /// How long a step change takes, or nothing at all when the platform has
@@ -411,7 +419,17 @@ class _OnboardingScreenState extends ConsumerState<_OnboardingBody>
         ),
       ),
     );
-    return scaffold;
+    // Never lets the page itself go, which also tells Android the app handles
+    // back. Without it this Navigator said it had nothing to pop, and on
+    // Android back left the app from the middle of the first run instead of
+    // ever reaching didPopRoute.
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBackOnPage();
+      },
+      child: scaffold,
+    );
   }
 
   Widget _content(AppLocalizations l10n, ThemeData theme) {

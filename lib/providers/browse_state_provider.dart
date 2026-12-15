@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http_interceptor/http_interceptor.dart';
 import 'package:mangayomi/models/manga.dart';
@@ -14,32 +15,47 @@ import 'package:mangayomi/services/extension_store_service.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:mangayomi/utils/error_toast.dart';
+import 'package:mangayomi/utils/log/logger.dart';
 part 'browse_state_provider.g.dart';
+
+/// Completes an extension-server address as typed: a bare host gets
+/// `http://`, and a bare IP or localhost the server's default port. An empty
+/// address stays empty, which means "not set".
+String normalizeProxyServer(String value) {
+  var proxyServer = value.trim();
+  if (proxyServer.isEmpty) return proxyServer;
+  if (!proxyServer.startsWith("http://") &&
+      !proxyServer.startsWith("https://")) {
+    proxyServer = "http://$proxyServer";
+  }
+  final parts = proxyServer.replaceAll("://", ":").split(":");
+  if (parts.length >= 2 &&
+      (proxyServer.contains("localhost") ||
+          RegExp(r'^((25[0-5]|(2[0-4]|1[0-9]|[1-9]|)[0-9])(\.(?!$)|$)){4}$')
+              .hasMatch(parts[1])) &&
+      proxyServer.split(":").length < 3) {
+    proxyServer = "$proxyServer:8080";
+  }
+  return proxyServer;
+}
 
 @riverpod
 class AndroidProxyServerState extends _$AndroidProxyServerState {
   @override
   String build() {
-    String proxyServer =
-        settingsRepository.currentOrNull?.androidProxyServer ??
-        "http://127.0.0.1:8080";
-    if (!proxyServer.startsWith("http")) {
-      proxyServer = "http://$proxyServer";
-    }
-    final parts = proxyServer.replaceAll("://", ":").split(":");
-    if (parts.length >= 2 &&
-        (proxyServer.contains("localhost") ||
-            RegExp(r'^((25[0-5]|(2[0-4]|1[0-9]|[1-9]|)[0-9])(\.(?!$)|$)){4}$')
-                .hasMatch(parts[1])) &&
-        proxyServer.split(":").length < 3) {
-      proxyServer = "$proxyServer:8080";
-    }
-    return proxyServer;
+    return normalizeProxyServer(
+      settingsRepository.currentOrNull?.androidProxyServer ??
+          "http://127.0.0.1:8080",
+    );
   }
 
+  // Normalised here as in build(): the provider lives the whole session and
+  // MihonExtensionService parses the value as is, so a bare IP would break
+  // every source until the next launch.
   void set(String value) {
-    state = value;
-    settingsRepository.update((s) => s.androidProxyServer = value);
+    final proxyServer = normalizeProxyServer(value);
+    state = proxyServer;
+    settingsRepository.update((s) => s.androidProxyServer = proxyServer);
   }
 }
 
@@ -270,7 +286,10 @@ Future<Repo?> getRepoInfos(Ref ref, {required String jsonUrl}) async {
         );
       }
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'browse_state_provider');
+      AppLogger.log(
+        'getRepoInfos: store probe failed for $url: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
     }
   }
 
@@ -278,7 +297,7 @@ Future<Repo?> getRepoInfos(Ref ref, {required String jsonUrl}) async {
   for (final url in urlsToTry) {
     try {
       final res = await http.get(Uri.parse(url));
-      if (_checkValidUrl(res)) {
+      if (checkValidUrl(res)) {
         Map<String, dynamic> infos = {};
         final match = RegExp(r'^(.*)/[^/]+\.json$').firstMatch(url);
         if (match != null) {
@@ -292,10 +311,9 @@ Future<Repo?> getRepoInfos(Ref ref, {required String jsonUrl}) async {
               }
             }
           } catch (error, stackTrace) {
-            recordError(
-              error,
-              stack: stackTrace,
-              source: 'browse_state_provider',
+            AppLogger.log(
+              'getRepoInfos: repo.json probe failed: $error\n$stackTrace',
+              logLevel: LogLevel.error,
             );
           }
         }
@@ -311,7 +329,10 @@ Future<Repo?> getRepoInfos(Ref ref, {required String jsonUrl}) async {
         return repo;
       }
     } catch (error, stackTrace) {
-      recordError(error, stack: stackTrace, source: 'browse_state_provider');
+      AppLogger.log(
+        'getRepoInfos: fallback probe failed for $url: $error\n$stackTrace',
+        logLevel: LogLevel.error,
+      );
     }
   }
 
@@ -336,7 +357,12 @@ String _inferRepoName(Uri uri) {
   return segments.lastOrNull ?? uri.host;
 }
 
-bool _checkValidUrl(Response res) {
+/// Whether [res] is a repository index. A page that is not one (a typo's 404,
+/// a repository's GitHub page) is the reader's input being wrong, not the
+/// app: it answers false without filing an error report.
+@visibleForTesting
+bool checkValidUrl(Response res) {
+  if (res.statusCode != 200) return false;
   try {
     final decoded = jsonDecode(res.body);
     if (decoded is List) {
@@ -351,6 +377,8 @@ bool _checkValidUrl(Response res) {
     } else if (decoded is Map && decoded['sources'] is List) {
       return true;
     }
+  } on FormatException {
+    return false;
   } catch (err, stackTrace) {
     recordError(err, stack: stackTrace, source: 'browse_state_provider');
     return false;

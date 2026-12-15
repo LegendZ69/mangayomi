@@ -1,6 +1,7 @@
 import 'package:flex_color_scheme/flex_color_scheme.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shiori/shiori.dart';
 
@@ -403,6 +404,38 @@ void main() {
       expect(await open(tester, tap: 'Cancel'), isFalse);
     });
 
+    testWidgets('a message too long for the window scrolls', (tester) async {
+      tester.view.physicalSize = const Size(640, 300);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _host(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showShioriConfirm(
+                context,
+                title: 'Delete downloads?',
+                message: List.filled(40, 'A chapter will be removed.').join(),
+                confirmLabel: 'Delete',
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Delete'), findsOneWidget);
+    });
+
     testWidgets('dialogs take the sheet radius', (tester) async {
       await tester.pumpWidget(
         _host(const ShioriDialog(title: 'Rename category')),
@@ -550,6 +583,20 @@ void main() {
       );
 
       expect(find.byType(ShioriSkeleton), findsWidgets);
+    });
+
+    testWidgets('a skeleton title is a full line over a shorter one', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(const ShioriCoverGrid.skeleton(itemCount: 1)),
+      );
+      final cover = tester.getSize(find.byType(ShioriSkeleton).at(0));
+      final full = tester.getSize(find.byType(ShioriSkeleton).at(1));
+      final short = tester.getSize(find.byType(ShioriSkeleton).at(2));
+
+      expect(full.width, cover.width);
+      expect(short.width, closeTo(cover.width * 0.6, 0.01));
     });
   });
 
@@ -803,6 +850,47 @@ void main() {
       expect(tester.takeException(), isNull);
       await gesture.up();
       await tester.pumpAndSettle();
+    });
+
+    testWidgets('a tab focused from a keyboard or remote shows it', (
+      tester,
+    ) async {
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(
+        () => FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.automatic,
+      );
+      await tester.pumpWidget(
+        _host(
+          const DefaultTabController(
+            length: 2,
+            child: TabBar(
+              tabs: [
+                Tab(text: 'Sources'),
+                Tab(text: 'Extensions'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+
+      final context = tester.element(find.text('Sources'));
+      expect(
+        Material.of(context) as RenderObject,
+        paints..rrect(color: Theme.of(context).focusColor),
+      );
+      final tabTheme = Theme.of(context).tabBarTheme;
+      // Press and hover stay inside the pill, drawn by the splash factory.
+      expect(
+        tabTheme.overlayColor?.resolve({
+          WidgetState.focused,
+          WidgetState.hovered,
+        }),
+        Colors.transparent,
+      );
     });
   });
 
@@ -1072,6 +1160,23 @@ void main() {
       expect(dxOf(tester, 'b'), greaterThan(0));
       await tester.pumpAndSettle();
       expect(dxOf(tester, 'a'), 0);
+    });
+
+    testWidgets('losing the child being left does not throw', (tester) async {
+      Widget of(int index, List<String> labels) => _host(
+        ShioriFadeThroughStack(
+          index: index,
+          slideDirection: (from, to) => to - from,
+          children: [for (final l in labels) _Counted(l)],
+        ),
+      );
+      await tester.pumpWidget(of(2, ['a', 'b', 'c']));
+      // The third child goes away while the second one is opened.
+      await tester.pumpWidget(of(1, ['a', 'b']));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('b'), findsOneWidget);
     });
   });
 }

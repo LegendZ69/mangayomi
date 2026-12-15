@@ -8,10 +8,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/manga/reader/u_chap_data_preload.dart';
 import 'package:mangayomi/modules/manga/reader/widgets/reader_page_states.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
+import 'package:mangayomi/services/http/image_load_failures.dart';
 import 'package:mangayomi/modules/more/settings/reader/reader_screen.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/extensions/others.dart';
 import 'package:mangayomi/modules/manga/reader/subsampling_scale_image_view/subsampling_scale_image_view.dart';
+import 'package:mangayomi/modules/manga/reader/subsampling_scale_image_view/src/subsampling_image_resolver.dart';
 
 class MinSubsamplingImage extends ConsumerStatefulWidget {
   final UChapDataPreload data;
@@ -53,6 +55,13 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
   ImageStream? _imageStream;
   ImageChunkEvent? _loadingProgress;
 
+  /// Bumped with every cancel of this view's decodes. The decoder answers a
+  /// cancelled job and a file it could not read alike, with null: only a
+  /// load still current is a failure.
+  int _loadGeneration = 0;
+
+  bool _isCurrent(int generation) => mounted && generation == _loadGeneration;
+
   @override
   void initState() {
     super.initState();
@@ -71,6 +80,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
     final bool dataChanged = widget.data != oldWidget.data;
     if (dataChanged) {
       _cleanStream();
+      _loadGeneration++;
       ffiImageDecoder.cancel(this);
       _uiImage?.dispose();
       _uiImage = null;
@@ -101,6 +111,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
   @override
   void dispose() {
     _cleanStream();
+    _loadGeneration++;
     ffiImageDecoder.cancel(this);
     _uiImage?.dispose();
     super.dispose();
@@ -119,6 +130,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
     bool evictCache = false,
   }) async {
     _cleanStream();
+    final generation = ++_loadGeneration;
     ffiImageDecoder.cancel(this);
 
     if (evictCache) {
@@ -163,7 +175,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
     }
     // A slice of a page is decoded on its own, from the file.
     if (path != null && (widget.cropBorders || widget.data.srcRect != null)) {
-      await _loadFromPath(path);
+      await _loadFromPath(path, generation);
     } else {
       final provider = widget.data.getImageProvider(ref, true);
       _imageStream = provider.resolve(ImageConfiguration.empty);
@@ -178,11 +190,11 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
           }
           if (widget.cropBorders || widget.data.srcRect != null) {
             if (cachedPath != null) {
-              await _loadFromPath(cachedPath);
+              await _loadFromPath(cachedPath, generation);
               return;
             }
           }
-          if (mounted) {
+          if (_isCurrent(generation)) {
             widget.data.loadedWidth = info.image.width.toDouble();
             widget.data.loadedHeight = info.image.height.toDouble();
             widget.data.decodedImage?.dispose();
@@ -224,8 +236,12 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
     }
   }
 
-  Future<void> _loadFromPath(String path) async {
-    if (!mounted) return;
+  Future<void> _loadFromPath(
+    String path,
+    int generation, {
+    bool converted = false,
+  }) async {
+    if (!_isCurrent(generation)) return;
 
     try {
       // A slice is a region of the whole image, so its borders are not
@@ -241,8 +257,9 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
             );
 
       if (dims == null || dims.length < 2) {
-        // If operation was cancelled by a quick toggle, return quietly without error
-        return;
+        // Cancelled by a newer load, or the decoder could not read the file.
+        if (!_isCurrent(generation)) return;
+        throw Exception('Failed to read image dimensions');
       }
 
       final int croppedWidth = dims[0];
@@ -250,7 +267,9 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
       final int left = region?.left.round() ?? 0;
       final int top = region?.top.round() ?? 0;
 
-      if (!mounted) return;
+      // A cancel only drops queued jobs: one already in the decoder answers
+      // even after a crop toggle or a new page replaced this load.
+      if (!mounted || !_isCurrent(generation)) return;
 
       final bool isRotated = widget.rotation == 90 || widget.rotation == 270;
       final double aspect = isRotated
@@ -290,12 +309,15 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
         cancelToken: this,
       );
 
-      if (result == null || result.error == 'Cancelled') {
+      if (!_isCurrent(generation)) {
+        if (result?.pointerAddress != null) {
+          calloc.free(Pointer<Uint8>.fromAddress(result!.pointerAddress!));
+        }
         return;
       }
 
-      if (result.pointerAddress == null || result.error != null) {
-        throw Exception(result.error ?? "Failed to decode region");
+      if (result?.pointerAddress == null || result!.error != null) {
+        throw Exception(result?.error ?? "Failed to decode region");
       }
 
       final decodedWidth = croppedWidth ~/ sampleSize;
@@ -323,7 +345,8 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
 
       final ui.Image img = await completer.future;
 
-      if (mounted) {
+      // The old page's pixels must not land on the page now shown.
+      if (_isCurrent(generation)) {
         widget.data.resolvedFilePath = path;
         widget.data.decodedImage?.dispose();
         widget.data.decodedImage = img.clone();
@@ -343,7 +366,16 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
         img.dispose();
       }
     } catch (e) {
-      if (e.toString().contains('Cancelled')) return;
+      if (!_isCurrent(generation)) return;
+      if (!converted) {
+        // What the native decoder cannot read on this system, as a PNG
+        // decoded by Flutter, as SubsamplingScaleImageView does.
+        final convertedPath = await convertForNativeDecoder(path);
+        if (!_isCurrent(generation)) return;
+        if (convertedPath != null) {
+          return _loadFromPath(convertedPath, generation, converted: true);
+        }
+      }
       if (mounted) {
         setState(() {
           _hasError = true;
@@ -421,6 +453,7 @@ class _MinSubsamplingImageState extends ConsumerState<MinSubsamplingImage> {
         height: placeholderHeight,
         width: placeholderWidth,
         child: ReaderPageError(
+          failure: ImageLoadFailures.of(widget.data.pageUrl?.url.trim()),
           onRetry: () {
             widget.failedToLoadImage(false);
             _loadImage(refresh: true, evictCache: true);

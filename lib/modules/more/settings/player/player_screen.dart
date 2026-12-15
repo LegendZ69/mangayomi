@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mangayomi/modules/anime/utils/player_controls_timing.dart';
 import 'package:mangayomi/modules/more/settings/player/providers/player_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/utils/language.dart';
@@ -61,6 +62,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ], l10n.playback_speed_multiplier),
                 onChanged: (v) =>
                     ref.read(defaultPlayBackSpeedStateProvider.notifier).set(v),
+              ),
+              ShioriSwitchRow(
+                title: l10n.remember_player_speed,
+                subtitle: l10n.remember_player_speed_subtitle,
+                value: ref.watch(rememberPlayerSpeedStateProvider),
+                onChanged: (v) =>
+                    ref.read(rememberPlayerSpeedStateProvider.notifier).set(v),
               ),
               ShioriValueRow<int>(
                 title: l10n.default_skip_forward_skip_length,
@@ -158,6 +166,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ShioriSettingsGroup(
             title: l10n.group_screen,
             children: [
+              ShioriValueRow<int>(
+                title: l10n.player_controls_hide_delay,
+                // Unset, the delay this device's player uses.
+                value:
+                    ref.watch(playerControlsHideDelayStateProvider) ??
+                    controlsHideDelay(seconds: null, tv: isTv).inSeconds,
+                options: choices(
+                  playerControlsHideDelayChoices,
+                  l10n.seconds_short,
+                ),
+                onChanged: (v) => ref
+                    .read(playerControlsHideDelayStateProvider.notifier)
+                    .set(v),
+              ),
               ShioriSwitchRow(
                 title: l10n.full_screen_player,
                 subtitle: l10n.full_screen_player_info,

@@ -13,6 +13,7 @@ import 'package:mangayomi/models/page.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/models/video.dart';
 import 'package:mangayomi/repositories/settings_repository.dart';
+import 'package:mangayomi/services/fetch_sources_list.dart';
 import 'package:mangayomi/services/http/cf_proxy_store.dart';
 import 'package:mangayomi/services/http/m_client.dart';
 import 'package:mangayomi/utils/constant.dart';
@@ -67,7 +68,9 @@ class MihonExtensionService implements ExtensionService {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
     final res = await _dalvik({
       "method": "getPopular$name",
-      "page": page + 1,
+      // Pages are 1-based on both sides and the server passes the number to
+      // the extension as it is: adding one skipped the first page for good.
+      "page": max(1, page),
       "search": "",
       "preferences": getSourcePreferences(),
       "data": source.sourceCode,
@@ -101,7 +104,7 @@ class MihonExtensionService implements ExtensionService {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
     final res = await _dalvik({
       "method": "getLatest$name",
-      "page": page + 1,
+      "page": max(1, page),
       "search": "",
       "preferences": getSourcePreferences(),
       "data": source.sourceCode,
@@ -165,6 +168,25 @@ class MihonExtensionService implements ExtensionService {
     );
   }
 
+  /// Fetches only the entry's current thumbnail URL (re-registering its
+  /// loopback proxy token on the running extension server) without fetching
+  /// chapters.
+  Future<String?> fetchThumbnailUrl(String url) async {
+    final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
+    final res = await _dalvik({
+      "method": "getDetails$name",
+      if (source.itemType == ItemType.manga) "mangaData": {"url": url},
+      if (source.itemType == ItemType.anime) "animeData": {"url": url},
+      "preferences": getSourcePreferences(),
+      "data": source.sourceCode,
+      "lang": source.lang,
+      "sourceId": source.id?.toString(),
+    });
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final thumbnail = (data['thumbnail_url'] as String?)?.trim();
+    return (thumbnail == null || thumbnail.isEmpty) ? null : thumbnail;
+  }
+
   @override
   Future<MManga> getDetail(String url) async {
     final name = source.itemType == ItemType.anime ? "Anime" : "Manga";
@@ -185,10 +207,14 @@ class MihonExtensionService implements ExtensionService {
       artist: data['artist'],
       author: data['author'],
       description: data['description'],
+      // Mihon joins the genres with ", ", and an extension with none sends
+      // "": splitting alone left a blank genre that was saved and drawn as an
+      // empty chip.
       genre:
           (data['genre'] as String?)
               ?.split(',')
-              .map((e) => e.toString())
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
               .toList() ??
           [],
       status: switch (data['status'] as int?) {
@@ -217,18 +243,21 @@ class MihonExtensionService implements ExtensionService {
       "sourceId": source.id?.toString(),
     });
     final data = jsonDecode(res.body) as List;
-    return data
-        .map(
-          (e) => MChapter(
-            name: e['name'],
-            url: e['url'],
-            dateUpload:
-                (e['date_upload'] as int?)?.toString() ??
-                DateTime.now().millisecondsSinceEpoch.toString(),
-            scanlator: e['scanlator'],
-          ),
-        )
-        .toList();
+    final now = DateTime.now().millisecondsSinceEpoch.toString();
+    return data.map((e) {
+      // The server never sends null here: a chapter with no date arrives as
+      // 0, Mihon's value for "unknown". Testing for null alone stored "0",
+      // which is shown as 1 January 1970.
+      final uploaded = e['date_upload'];
+      return MChapter(
+        name: e['name'],
+        url: e['url'],
+        dateUpload: uploaded is num && uploaded > 0
+            ? uploaded.toInt().toString()
+            : now,
+        scanlator: e['scanlator'],
+      );
+    }).toList();
   }
 
   @override
@@ -371,10 +400,29 @@ class MihonExtensionService implements ExtensionService {
                 "stateInt": e.state,
                 "type": "TriStateFilter",
               };
+            } else if (e is SelectFilter) {
+              yield {
+                "name": e.name,
+                "stateInt": e.state,
+                "type": "SelectFilter",
+              };
             }
           }).toList(),
           "type": "GroupFilter",
         };
+      } else if (e is CheckBoxFilter) {
+        // A checkbox or tri-state outside a group was never sent, so ticking
+        // it changed nothing. The server reads a lone checkbox from the first
+        // entry of stateList and a lone tri-state from stateInt.
+        yield {
+          "name": e.name,
+          "stateList": [
+            {"name": e.name, "stateBoolean": e.state, "type": "CheckBoxFilter"},
+          ],
+          "type": "CheckBoxFilter",
+        };
+      } else if (e is TriStateFilter) {
+        yield {"name": e.name, "stateInt": e.state, "type": "TriStateFilter"};
       } else if (e is SelectFilter) {
         yield {"name": e.name, "stateInt": e.state, "type": "SelectFilter"};
       } else if (e is SortFilter) {
@@ -435,6 +483,7 @@ class MihonExtensionService implements ExtensionService {
         try {
           final resolveRes = await client.post(
             Uri.parse('http://127.0.0.1:$cfPort/resolve_cf'),
+            headers: webviewBridgeHeaders(),
             body: jsonEncode({'url': source.baseUrl!}),
           );
           if (resolveRes.statusCode == 200) {
@@ -451,6 +500,21 @@ class MihonExtensionService implements ExtensionService {
   }
 
   Future<Response> _postDalvik(Map<String, dynamic> body) async {
+    if (isCorruptedPackageCode(source)) {
+      final name = source.name ?? 'This';
+      throw 'The installed "$name" extension package is damaged (not a valid '
+          'APK). Reinstall it from Browse > Extensions.';
+    }
+    // An empty (cleared) or hostless address would post to "/dalvik" or
+    // "http:///dalvik" and surface as a bare ClientException; say what is
+    // actually wrong before any request is made.
+    final server = Uri.tryParse(androidProxyServer.trim());
+    if (server == null ||
+        (server.scheme != 'http' && server.scheme != 'https') ||
+        server.host.isEmpty) {
+      throw "The Android extension bridge server address is not set. Set it "
+          "in Settings > Browse > Extension Server.";
+    }
     if (!Platform.isLinux && cfPort == 0) {
       await webviewServer();
     }

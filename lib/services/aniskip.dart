@@ -29,7 +29,16 @@ class AniSkip extends _$AniSkip {
       final url =
           "https://api.aniskip.com/v2/skip-times/$malId/$episodeNumber?types[]=ed&types[]=mixed-ed&types[]=mixed-op&types[]=op&types[]=recap&episodeLength=$episodeLength";
       final response = await http.get(Uri.parse(url));
-      final res = AniSkipResponse.fromJson(json.decode(response.body));
+      // An outage answers with an HTML page: that is the API being
+      // unavailable, not an app error worth a report.
+      final Object? body;
+      try {
+        body = json.decode(response.body);
+      } on FormatException {
+        return null;
+      }
+      if (body is! Map<String, dynamic>) return null;
+      final res = AniSkipResponse.fromJson(body);
 
       return (res.found ?? false) ? res.results : null;
     } catch (error, stackTrace) {
@@ -91,7 +100,8 @@ class Results {
       interval: Interval.fromJson(json['interval']),
       skipType: json['skipType'],
       skipId: json['skipId'],
-      episodeLength: json['episodeLength'],
+      // JSON gives a whole number as an int, which is not a double.
+      episodeLength: (json['episodeLength'] as num?)?.toDouble(),
     );
   }
 }

@@ -18,7 +18,12 @@ class MMangaBridge {
           status: namedArgs.get<Status?>('status') ?? Status.unknown,
           imageUrl: namedArgs.get<String?>('imageUrl'),
           link: namedArgs.get<String?>('link'),
-          chapters: namedArgs.get<List?>('chapters')?.cast() ?? [],
+          chapters:
+              asBridgedList<MChapter>(
+                namedArgs['chapters'],
+                'MManga.chapters',
+              ) ??
+              [],
           name: namedArgs.get<String?>('name'),
         );
       },

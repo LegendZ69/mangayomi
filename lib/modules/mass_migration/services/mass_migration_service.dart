@@ -25,6 +25,13 @@ Future<void> migrateLibraryItem({
   required MManga preview,
   required Source destinationSource,
 }) async {
+  // [oldManga] was read when the flow opened, minutes of matching ago: what a
+  // library update or an edit changed since must not be written back over.
+  final current = mangaRepository.findById(oldManga.id!);
+  if (current == null) {
+    throw StateError('${oldManga.name} is no longer in the library');
+  }
+  oldManga = current;
   final migrationSnapshot = await _captureMigrationSnapshot(
     ref: ref,
     oldManga: oldManga,
@@ -100,6 +107,8 @@ Future<_MigrationSnapshot> _captureMigrationSnapshot({
     // Batch delete all updates for oldManga via mangaId index
     updateRepository.deleteAllByMangaIdSync(oldManga.id);
 
+    // A backlink is read once, on first use: the item was read anew, so this
+    // is now, and a chapter a library update added meanwhile goes too.
     for (final chapter in oldManga.chapters) {
       chaptersProgress.add(chapter);
       chapterRepository.deleteSync(chapter.id!);
@@ -135,6 +144,10 @@ Future<void> _rewriteMigratedItemMetadata({
   oldManga.lang = destinationSource.lang;
   oldManga.source = destinationSource.name;
   oldManga.sourceId = destinationSource.id;
+  // The destination is always an installed source. A local series left
+  // flagged as local after moving to one was never asked for its pages, never
+  // refreshed and offered no downloads.
+  oldManga.isLocalArchive = false;
   oldManga.artist = preview.artist;
   oldManga.author = preview.author;
   oldManga.status = preview.status ?? oldManga.status;
@@ -350,12 +363,24 @@ Future<MassMigrationResolvedItem> _resolveMatchedPreview({
         source: destinationSource,
       ).future,
     );
+    // The best candidate is still shown, but only ticked on some evidence:
+    // many sources answer a search with no hits with their popular list, and
+    // migrating onto an unrelated series, or one with no chapters, loses the
+    // item's chapters and history. A title with nothing to compare (not in
+    // Latin script) scores nothing against anything, so it is not held to it.
+    final score = _scoreCandidate(
+      manga: manga,
+      queries: searchResult.queries,
+      candidate: selectedCandidate,
+    );
+    final comparable = _normalizeTitle(manga.name).isNotEmpty;
     return MassMigrationResolvedItem(
       sourceItem: manga,
       searchResult: searchResult,
       selectedCandidate: selectedCandidate,
       destinationPreview: preview,
-      shouldMigrate: true,
+      shouldMigrate:
+          (score > 0 || !comparable) && (preview.chapters ?? []).isNotEmpty,
     );
   } catch (error) {
     return MassMigrationResolvedItem(

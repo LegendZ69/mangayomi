@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart' as riv;
+import 'package:mangayomi/eval/model/m_bridge.dart' show botToast;
 import 'package:mangayomi/models/video.dart' as vid;
 import 'package:mangayomi/modules/anime/utils/audio_track_fallback.dart';
 import 'package:mangayomi/modules/anime/utils/audio_track_label.dart';
@@ -9,8 +10,11 @@ import 'package:mangayomi/modules/anime/utils/player_labels.dart';
 import 'package:mangayomi/modules/anime/utils/track_list_builder.dart';
 import 'package:mangayomi/modules/anime/utils/video_prefs.dart';
 import 'package:mangayomi/modules/anime/widgets/tv_player_pills.dart';
+import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/crash_report.dart' show redact;
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:shiori/shiori.dart' show ShioriToastTone;
 
 /// Manages audio and subtitle track resolution, language preference matching,
 /// libmpv active track synchronization, audio decoder fallback recovery,
@@ -159,18 +163,7 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
   bool isSubtitleTrackSelected(
     SubtitleTrack? candidate,
     SubtitleTrack? effective,
-  ) {
-    if (candidate == null || effective == null) return false;
-    if (candidate.id == 'auto' || candidate.id == 'no') return false;
-    if (effective.id == 'auto' || effective.id == 'no') return false;
-    if (candidate.id == effective.id) return true;
-    if (candidate.title != null &&
-        candidate.title!.isNotEmpty &&
-        candidate.title == effective.title) {
-      return true;
-    }
-    return false;
-  }
+  ) => subtitleTrackMatches(candidate, effective);
 
   Future<void> syncActiveSubtitleTrackFromMpv() async {
     if (!mounted) return;
@@ -292,18 +285,8 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
     return null;
   }
 
-  bool isAudioTrackSelected(AudioTrack? candidate, AudioTrack? effective) {
-    if (candidate == null || effective == null) return false;
-    if (candidate.id == 'auto' || candidate.id == 'no') return false;
-    if (effective.id == 'auto' || effective.id == 'no') return false;
-    if (candidate.id == effective.id) return true;
-    if (candidate.title != null &&
-        candidate.title!.isNotEmpty &&
-        candidate.title == effective.title) {
-      return true;
-    }
-    return false;
-  }
+  bool isAudioTrackSelected(AudioTrack? candidate, AudioTrack? effective) =>
+      audioTrackMatches(candidate, effective);
 
   Future<void> syncActiveAudioTrackFromMpv() async {
     if (!mounted) return;
@@ -360,7 +343,11 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
     _failedAudioTrackKeys.clear();
     _failedAudioCodecs.clear();
     _audioFallbackErrorQueued = false;
-    if (resetRequestedLanguage) _requestedAudioLanguage = null;
+    if (resetRequestedLanguage) {
+      _requestedAudioLanguage = null;
+      // Called so as each media is opened: its failure is told once more.
+      _openErrorShown = false;
+    }
   }
 
   Future<AudioTrack> _activeAudioTrackFn() async {
@@ -427,12 +414,33 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
 
   void reportPlaybackError(String error) {
     final message = error.trim();
-    if (message.isEmpty || !isAudioDecoderInitializationError(message)) return;
+    if (message.isEmpty) return;
+    _reportOpenError(message);
+    if (!isAudioDecoderInitializationError(message)) return;
     if (_audioFallbackInProgress) {
       _audioFallbackErrorQueued = true;
       return;
     }
     unawaited(_recoverFromAudioDecoderError(message));
+  }
+
+  bool _openErrorShown = false;
+
+  /// A media that fails to load leaves the player black with its spinner
+  /// turning, which says nothing of a dead or expired link: say it. Only
+  /// before the media has loaded, as an external subtitle or audio file
+  /// that fails is reported in the same words while the video plays on.
+  void _reportOpenError(String message) {
+    if (_openErrorShown || !mounted) return;
+    if (!isPlaybackOpenError(message)) return;
+    if (trackPlayer.state.duration > Duration.zero) return;
+    _openErrorShown = true;
+    botToast(
+      context.l10n.error_with_message(redact(message)),
+      tone: ShioriToastTone.error,
+      second: 6,
+      maxLines: 3,
+    );
   }
 
   Future<void> _recoverFromAudioDecoderError(String message) async {
@@ -482,6 +490,25 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
     }
   }
 
+  /// Applies a quality picked in the settings sheet or the TV panel.
+  void selectVideoQuality(VideoPrefs quality) {
+    applyVideoQualitySelection(
+      quality,
+      isLocalMedia: isLocalForTracks,
+      switchTrack: (track) {
+        // [selectedVideoPrefs] keeps naming the file that is open: a
+        // reopen must load it, not the embedded track's id.
+        trackPlayer.setVideoTrack(track);
+      },
+      reopen: () {
+        selectedVideoPrefs.value = quality;
+        trackPlayer.stop();
+        openMediaFromTrackSelection(quality);
+        initSubtitleAndAudio = true;
+      },
+    );
+  }
+
   List<({String label, bool selected, VoidCallback onTap})> tvQualityOptions() {
     final videoQuality = buildVideoQualityOptions(
       player: trackPlayer,
@@ -499,22 +526,13 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
             : quality.videoTrack!.title!,
         selected: selected,
         onTap: () {
+          // A local file with a single track has nothing to switch to.
           if (selectedVideoPrefs.value?.videoTrack?.id ==
-              quality.videoTrack?.id) {
+                  quality.videoTrack?.id ||
+              (isLocalForTracks && videoQuality.length == 1)) {
             return;
           }
-          selectedVideoPrefs.value = quality;
-          trackPlayer.stop();
-          if (quality.isLocal) {
-            if (isLocalForTracks) {
-              trackPlayer.setVideoTrack(quality.videoTrack!);
-            } else {
-              openMediaFromTrackSelection(quality);
-            }
-          } else {
-            openMediaFromTrackSelection(quality);
-          }
-          initSubtitleAndAudio = true;
+          selectVideoQuality(quality);
         },
       );
     }).toList();
@@ -600,3 +618,57 @@ mixin AnimeTrackSelectionMixin<T extends riv.ConsumerStatefulWidget>
     ];
   }
 }
+
+/// An embedded track of the open local file is switched in place: stop()
+/// would unload the file, and setVideoTrack alone does not load it back,
+/// which left the player idle. Any other quality is another media, reopened.
+void applyVideoQualitySelection(
+  VideoPrefs quality, {
+  required bool isLocalMedia,
+  required void Function(VideoTrack track) switchTrack,
+  required VoidCallback reopen,
+}) {
+  if (quality.isLocal && isLocalMedia) {
+    switchTrack(quality.videoTrack!);
+  } else {
+    reopen();
+  }
+}
+
+/// Titles are compared only when one side is a track added from a file or a
+/// URL, to find the entry mpv made for it; two embedded tracks of one file
+/// often share a title ("Stereo", "Full") and are told apart by id.
+bool subtitleTrackMatches(SubtitleTrack? candidate, SubtitleTrack? effective) {
+  if (candidate == null || effective == null) return false;
+  if (candidate.id == 'auto' || candidate.id == 'no') return false;
+  if (effective.id == 'auto' || effective.id == 'no') return false;
+  if (candidate.id == effective.id) return true;
+  final external =
+      candidate.uri || candidate.data || effective.uri || effective.data;
+  return external &&
+      candidate.title != null &&
+      candidate.title!.isNotEmpty &&
+      candidate.title == effective.title;
+}
+
+/// See [subtitleTrackMatches].
+bool audioTrackMatches(AudioTrack? candidate, AudioTrack? effective) {
+  if (candidate == null || effective == null) return false;
+  if (candidate.id == 'auto' || candidate.id == 'no') return false;
+  if (effective.id == 'auto' || effective.id == 'no') return false;
+  if (candidate.id == effective.id) return true;
+  return (candidate.uri || effective.uri) &&
+      candidate.title != null &&
+      candidate.title!.isNotEmpty &&
+      candidate.title == effective.title;
+}
+
+final _playbackOpenErrorPattern = RegExp(
+  r'^(failed to open |cannot open file |failed to recognize file format)',
+  caseSensitive: false,
+);
+
+/// mpv's messages for a media it could not load: a dead, expired or blocked
+/// link, a missing file, or something that is not a video.
+bool isPlaybackOpenError(String message) =>
+    _playbackOpenErrorPattern.hasMatch(message.trim());

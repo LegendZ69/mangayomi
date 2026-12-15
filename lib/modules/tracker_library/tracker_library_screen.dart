@@ -238,6 +238,7 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
     await trackerLibraryCacheRepository.deleteByPrefix(
       "${trackerProvider.syncId}-${itemType.name}-",
     );
-    setState(() {});
+    // The token refresh is a network call: the screen may be gone by now.
+    if (mounted) setState(() {});
   }
 }

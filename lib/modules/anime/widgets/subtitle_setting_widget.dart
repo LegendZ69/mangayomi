@@ -72,6 +72,21 @@ class _SubtitleAppearanceWidgetState
     _fontSizeController = TextEditingController(
       text: '${settings.fontSize ?? 45}',
     );
+    _fontSizeFocusNode.addListener(_commitFontSize);
+  }
+
+  /// Applies the size typed once the field loses focus, or puts the stored
+  /// one back when it is no number: the iPhone's number pad has no key to
+  /// submit it, and the next rebuild replaced it with the old size.
+  void _commitFontSize() {
+    if (_fontSizeFocusNode.hasFocus || !mounted) return;
+    final stored = ref.read(subtitleSettingsStateProvider).fontSize ?? 45;
+    final value = int.tryParse(_fontSizeController.text.trim());
+    if (value == null || value.clamp(10, 120) == stored) {
+      _fontSizeController.text = '$stored';
+    } else {
+      _updateFontSize(value);
+    }
   }
 
   @override
@@ -250,14 +265,19 @@ class _SubtitleAppearanceWidgetState
           SettingsStepperRow(
             label: context.l10n.font_size,
             controller: _fontSizeController,
+            focusNode: _fontSizeFocusNode,
             suffix: ' pt',
             keyboardType: TextInputType.number,
+            // Read at the press: leaving the field for the button has just
+            // applied what was typed there.
             onDecrement: () {
-              final current = subSets.fontSize ?? 45;
+              final current =
+                  ref.read(subtitleSettingsStateProvider).fontSize ?? 45;
               _updateFontSize(current - 1);
             },
             onIncrement: () {
-              final current = subSets.fontSize ?? 45;
+              final current =
+                  ref.read(subtitleSettingsStateProvider).fontSize ?? 45;
               _updateFontSize(current + 1);
             },
             onSubmitted: (text) {
@@ -443,28 +463,32 @@ class _SubtitleAppearanceWidgetState
             value: activeR,
             // shiori: a subtitle colour the viewer picks; it styles the video, not the interface
             channelColor: Colors.redAccent,
-            onChanged: (v) => _updateColorChannel('r', v, true),
+            onChanged: (v) => _updateColorChannel('r', v, false),
+            onChangeEnd: (v) => _updateColorChannel('r', v, true),
           ),
           _ColorChannelSlider(
             label: 'G',
             value: activeG,
             // shiori: a subtitle colour the viewer picks; it styles the video, not the interface
             channelColor: Colors.greenAccent,
-            onChanged: (v) => _updateColorChannel('g', v, true),
+            onChanged: (v) => _updateColorChannel('g', v, false),
+            onChangeEnd: (v) => _updateColorChannel('g', v, true),
           ),
           _ColorChannelSlider(
             label: 'B',
             value: activeB,
             // shiori: a subtitle colour the viewer picks; it styles the video, not the interface
             channelColor: Colors.lightBlueAccent,
-            onChanged: (v) => _updateColorChannel('b', v, true),
+            onChanged: (v) => _updateColorChannel('b', v, false),
+            onChangeEnd: (v) => _updateColorChannel('b', v, true),
           ),
           _ColorChannelSlider(
             label: 'A',
             value: activeA,
             // shiori: a subtitle colour the viewer picks; it styles the video, not the interface
             channelColor: Colors.grey.shade400,
-            onChanged: (v) => _updateColorChannel('a', v, true),
+            onChanged: (v) => _updateColorChannel('a', v, false),
+            onChangeEnd: (v) => _updateColorChannel('a', v, true),
           ),
 
           // Reset button
@@ -605,11 +629,16 @@ class _ColorChannelSlider extends StatelessWidget {
   final Color channelColor;
   final ValueChanged<int> onChanged;
 
+  /// The value let go of, the one kept: every step of a drag wrote the
+  /// whole Settings row.
+  final ValueChanged<int> onChangeEnd;
+
   const _ColorChannelSlider({
     required this.label,
     required this.value,
     required this.channelColor,
     required this.onChanged,
+    required this.onChangeEnd,
   });
 
   @override
@@ -643,6 +672,7 @@ class _ColorChannelSlider extends StatelessWidget {
                 max: 255,
                 divisions: 255,
                 onChanged: (v) => onChanged(v.round().clamp(0, 255)),
+                onChangeEnd: (v) => onChangeEnd(v.round().clamp(0, 255)),
               ),
             ),
           ),

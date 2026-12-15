@@ -20,7 +20,10 @@ class QuarkUcExtractor {
   final List<String> subtitleExts = ['.srt', '.ass', '.scc', '.stl', '.ttml'];
   Map<String, String> saveFileIdCaches = {};
   String? saveDirId;
-  final String saveDirName = 'TV';
+  // The scratch folder is emptied on every play, so its name must be one only
+  // this app uses: a generic name such as 'TV' would adopt, and empty, a
+  // folder that holds the user's own files.
+  final String saveDirName = 'Mangayomi_temp';
   String _lastCookie = "";
 
   Future<void> initCloudDrive(

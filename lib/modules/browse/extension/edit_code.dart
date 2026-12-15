@@ -486,6 +486,7 @@ class _CodeEditorPageState extends ConsumerState<CodeEditorPage> {
         if (_serviceIndex <= 2)
           _textEditing(
             context,
+            key: const ValueKey('page'),
             label: l10n.code_page,
             hint: "1",
             icon: Symbols.numbers_rounded,
@@ -496,6 +497,7 @@ class _CodeEditorPageState extends ConsumerState<CodeEditorPage> {
         if (_serviceIndex == 2)
           _textEditing(
             context,
+            key: const ValueKey('query'),
             label: l10n.code_query,
             hint: "one piece",
             icon: Symbols.search_rounded,
@@ -505,6 +507,7 @@ class _CodeEditorPageState extends ConsumerState<CodeEditorPage> {
         if (_serviceIndex >= 3 && _serviceIndex <= 6)
           _textEditing(
             context,
+            key: const ValueKey('url'),
             label: l10n.code_url,
             hint: "https://…",
             icon: Symbols.link_rounded,
@@ -514,6 +517,7 @@ class _CodeEditorPageState extends ConsumerState<CodeEditorPage> {
         if (_serviceIndex == 7)
           _textEditing(
             context,
+            key: const ValueKey('html'),
             label: l10n.code_html,
             hint: "<p>Text</p>",
             icon: Symbols.code_rounded,
@@ -726,8 +730,13 @@ class _CodeEditorPageState extends ConsumerState<CodeEditorPage> {
 enum _CodeView { code, test, console }
 
 /// An input of the test: the app's text field, with what it is for.
+///
+/// [key] tells the inputs apart: they come and go with the function at the
+/// same place in the column, and an unkeyed field would keep the text of the
+/// one it replaces while the value behind it stays its own.
 Widget _textEditing(
   BuildContext context, {
+  required Key key,
   required String label,
   required String hint,
   required IconData icon,
@@ -736,6 +745,7 @@ Widget _textEditing(
   bool number = false,
 }) {
   return Padding(
+    key: key,
     padding: const EdgeInsets.symmetric(
       horizontal: ShioriSpace.s16,
       vertical: ShioriSpace.s4,

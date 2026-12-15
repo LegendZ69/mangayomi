@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:app_links/app_links.dart';
 import 'package:archive/archive.dart';
@@ -17,7 +18,6 @@ import 'package:mangayomi/eval/model/m_bridge.dart';
 import 'package:mangayomi/models/custom_button.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
-import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/repositories/custom_button_repository.dart';
 import 'package:mangayomi/repositories/db.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
@@ -30,6 +30,7 @@ import 'package:mangayomi/modules/more/data_and_storage/providers/storage_usage.
 import 'package:mangayomi/modules/more/settings/browse/providers/browse_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/general/providers/general_state_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/modules/main_view/widgets/app_shortcuts_handler.dart';
 import 'package:mangayomi/modules/onboarding/onboarding_screen.dart';
 import 'package:mangayomi/modules/onboarding/providers/onboarding_state_provider.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
@@ -49,10 +50,12 @@ import 'package:mangayomi/services/crash_native.dart';
 import 'package:mangayomi/services/crash_report.dart';
 import 'package:mangayomi/utils/log/logger.dart';
 import 'package:mangayomi/utils/client_id.dart';
+import 'package:mangayomi/utils/deep_link_gate.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/url_protocol/api.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/theme_provider.dart';
-import 'package:mangayomi/modules/library/providers/file_scanner.dart';
+import 'package:mangayomi/modules/library/widgets/local_scan_report_sheet.dart';
+import 'package:mangayomi/modules/library/widgets/library_update_runner.dart';
 import 'package:mangayomi/utils/app_lock.dart';
 import 'package:mangayomi/services/secure_screen.dart';
 import 'package:mangayomi/modules/manga/download/providers/download_provider.dart';
@@ -64,6 +67,8 @@ import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
 import 'package:mangayomi/services/download_manager/download_gate.dart';
 import 'package:mangayomi/modules/more/settings/security/providers/security_state_provider.dart';
 import 'package:mangayomi/modules/more/settings/security/app_lock_screen.dart';
+import 'package:mangayomi/modules/anime/providers/anime_player_controller_provider.dart'
+    show fullscreenProvider;
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
@@ -75,8 +80,13 @@ import 'package:mangayomi/modules/widgets/memory_overlay.dart';
 import 'package:mangayomi/core/app_layers.dart';
 import 'package:mangayomi/modules/widgets/app_ui_scale.dart';
 import 'package:mangayomi/modules/more/settings/appearance/providers/app_ui_scale_state_provider.dart';
+import 'package:mangayomi/modules/koharu/koharu_actions.dart';
+import 'package:mangayomi/repositories/manga_repository.dart';
+import 'package:mangayomi/services/koharu/koharu_models.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/startup_error_hint.dart';
+import 'package:mangayomi/utils/startup_steps.dart';
 export 'package:mangayomi/services/discord_rpc.dart' show discordRpc;
 
 void main(List<String> args) async {
@@ -120,19 +130,28 @@ void main(List<String> args) async {
         return true; // handled — prevent app termination
       };
 
-      MediaKit.ensureInitialized();
-      await RustLib.init();
-      // Detect Android TV / leanback so the UI can branch on form factor.
-      // No-op on other platforms. See #729.
-      await initIsTv();
-      // Expensive worker isolates start lazily on first use instead of delaying
-      // the first frame.
-      if (!isMobile) {
-        await windowManager.ensureInitialized();
-        await WindowGeometry.restore();
-      }
-      if (Platform.isWindows) {
-        registerProtocolHandler("mangayomi");
+      // The native libraries load here. One missing or not loadable on this
+      // device threw out of main before runApp, and the app stayed on its
+      // launch screen with nothing said: it is shown as the database's is.
+      Object? startupError;
+      try {
+        MediaKit.ensureInitialized();
+        await RustLib.init();
+        // Detect Android TV / leanback so the UI can branch on form factor.
+        // No-op on other platforms. See #729.
+        await initIsTv();
+        // Expensive worker isolates start lazily on first use instead of
+        // delaying the first frame.
+        if (!isMobile) {
+          await windowManager.ensureInitialized();
+          await WindowGeometry.restore();
+        }
+        if (Platform.isWindows) {
+          registerProtocolHandler("mangayomi");
+        }
+      } catch (e, st) {
+        AppLogger.log('Native init failed: $e\n$st', logLevel: LogLevel.error);
+        startupError = e;
       }
       final storage = StorageProvider();
       // Don't force the Android "all files access" (MANAGE_EXTERNAL_STORAGE)
@@ -142,24 +161,32 @@ void main(List<String> args) async {
       // public path actually needs to be written (e.g. a download). See #740.
       // Caught errors are kept for everyone, unlike the verbose log behind
       // "Enable logs". Anything raised before this is held in memory and
-      // written out here.
+      // written out here. In app-private storage, which can always be
+      // written: the public Mangayomi folder needs all-files access on
+      // Android and may be refused on macOS, and a crash kept nowhere is lost.
       unawaited(
-        storage
-            .getDefaultDirectory()
-            .then((directory) async {
-              await CrashReports.init(directory);
+        getApplicationSupportDirectory()
+            .then((support) async {
+              final directory = Directory(p.join(support.path, 'diagnostics'));
+              await CrashReports.init(
+                directory,
+                legacyDirectory: await storage.getDefaultDirectory().catchError(
+                  (Object _) => null,
+                ),
+              );
               // After CrashReports, because a native crash from the last run
               // is recorded into it.
               await NativeCrashHandler.init(directory);
             })
             .catchError((_) {}),
       );
-      Object? startupError;
-      try {
-        isar = await storage.initDB(null, inspector: kDebugMode);
-      } catch (e, st) {
-        AppLogger.log('DB init failed: $e\n$st', logLevel: LogLevel.error);
-        startupError = e;
+      if (startupError == null) {
+        try {
+          isar = await storage.initDB(null, inspector: kDebugMode);
+        } catch (e, st) {
+          AppLogger.log('DB init failed: $e\n$st', logLevel: LogLevel.error);
+          startupError = e;
+        }
       }
       // The background work notification's buttons reach the app through
       // this port.
@@ -251,37 +278,50 @@ Future<void> _deleteLegacyHiveCache() async {
   }
 }
 
-Future<void> _postLaunchInit(StorageProvider storage) async {
-  await AppLogger.init();
-  // Backfills clientId on rows saved before that field existed. Runs on every
-  // launch rather than gating on a version check - once caught up it's just
-  // six empty indexed lookups, so there's no real cost to checking again.
-  unawaited(backfillMissingClientIds());
-  unawaited(MDownloader.initializeIsolatePool(poolSize: 6));
-  unawaited(_deleteLegacyHiveCache());
-  if (isDesktop && !kDebugMode) {
-    discordRpc = DiscordRPC(applicationId: "1395040506677039157");
-    await discordRpc?.initialize();
-  }
-  await storage.deleteBtDirectory();
-  await webviewServer();
-  // Deferred until after runApp() creates the window: on Windows,
-  // WebViewEnvironment.create() needs COM initialized on a thread with an
-  // active message pump, which doesn't exist yet during main()'s pre-launch
-  // setup. Running it here (post-first-frame territory) avoids the
-  // "CoInitialize has not been called" PlatformException.
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-    final availableVersion = await WebViewEnvironment.getAvailableVersion();
-    if (availableVersion != null) {
-      final document = await getApplicationDocumentsDirectory();
-      webViewEnvironment = await WebViewEnvironment.create(
-        settings: WebViewEnvironmentSettings(
-          userDataFolder: p.join(document.path, 'flutter_inappwebview'),
-        ),
-      );
-    }
-  }
-}
+Future<void> _postLaunchInit(StorageProvider storage) => runStartupSteps([
+  ('logger', AppLogger.init),
+  (
+    'background work',
+    () async {
+      // Backfills clientId on rows saved before that field existed. Runs on
+      // every launch rather than gating on a version check - once caught up
+      // it's just six empty indexed lookups, so there's no real cost to
+      // checking again.
+      unawaited(backfillMissingClientIds());
+      unawaited(MDownloader.initializeIsolatePool(poolSize: 6));
+      unawaited(_deleteLegacyHiveCache());
+    },
+  ),
+  (
+    'discord',
+    () async {
+      if (!isDesktop || kDebugMode) return;
+      await startDiscordRpc(DiscordRPC(applicationId: "1395040506677039157"));
+    },
+  ),
+  ('torrent directory', storage.deleteBtDirectory),
+  ('webview server', webviewServer),
+  (
+    'webview environment',
+    () async {
+      // Deferred until after runApp() creates the window: on Windows,
+      // WebViewEnvironment.create() needs COM initialized on a thread with an
+      // active message pump, which doesn't exist yet during main()'s
+      // pre-launch setup. Running it here (post-first-frame territory) avoids
+      // the "CoInitialize has not been called" PlatformException.
+      if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+      final availableVersion = await WebViewEnvironment.getAvailableVersion();
+      if (availableVersion != null) {
+        final document = await getApplicationDocumentsDirectory();
+        webViewEnvironment = await WebViewEnvironment.create(
+          settings: WebViewEnvironmentSettings(
+            userDataFolder: p.join(document.path, 'flutter_inappwebview'),
+          ),
+        );
+      }
+    },
+  ),
+]);
 
 class MyApp extends ConsumerStatefulWidget {
   const MyApp({super.key});
@@ -294,7 +334,6 @@ class _MyAppState extends ConsumerState<MyApp>
     with WidgetsBindingObserver, WindowListener {
   late AppLinks _appLinks;
   StreamSubscription<Uri>? _linkSubscription;
-  Uri? lastUri;
 
   @override
   void initState() {
@@ -318,7 +357,9 @@ class _MyAppState extends ConsumerState<MyApp>
       Future.delayed(const Duration(seconds: 2), () {
         if (!mounted) return;
         _checkTrackerRefresh();
-        unawaited(ref.read(scanLocalLibraryProvider.future));
+        // Says what it found only when it added series; otherwise a launch
+        // stays as quiet as it was.
+        unawaited(runLocalScanWithReport(ref, quiet: true));
       });
     });
 
@@ -335,7 +376,18 @@ class _MyAppState extends ConsumerState<MyApp>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!Platform.isIOS ||
           ref.read(autoStartExtensionServerOnLaunchStateProvider)) {
-        MExtensionServerPlatform(ref).startServer();
+        MExtensionServerPlatform(ref).startServer().then((_) {
+          // Said once, so a server file swapped by hand is known to be the
+          // one now running.
+          if (!MExtensionServerPlatform.takeReplacedLeftover()) return;
+          final l10n = navigatorKey.currentContext?.l10n;
+          if (l10n == null) return;
+          botToast(
+            l10n.extension_server_replaced_leftover,
+            tone: ShioriToastTone.info,
+            second: 5,
+          );
+        });
       }
       if (ref.read(clearChapterCacheOnAppLaunchStateProvider)) {
         // Watch before calling clearcache to keep it alive, so that _getTotalDiskSpace completes safely
@@ -354,10 +406,21 @@ class _MyAppState extends ConsumerState<MyApp>
   /// screen is covered so the app switcher's preview shows nothing.
   bool _obscured = false;
 
-  /// The scheduled library refresh, when due; starts the download queue when
-  /// it queued new chapters.
+  /// The scheduled library refresh, when due; says what it found, if
+  /// anything, and starts the download queue when it queued new chapters.
   Future<void> _autoUpdateLibrary() async {
     final result = await autoUpdateLibraryIfDue(ref);
+    final l10n = navigatorKey.currentContext?.l10n;
+    if (result != null && l10n != null) {
+      // Only when it found something, so a quiet launch stays quiet. The run
+      // spans every media, so it speaks of chapters.
+      announceLibraryUpdate(
+        l10n,
+        result,
+        episodes: false,
+        quietWhenNothing: true,
+      );
+    }
     if (!mounted || (result?.queued ?? 0) == 0) return;
     ref.invalidate(processDownloadsProvider());
     ref.read(processDownloadsProvider());
@@ -399,7 +462,33 @@ class _MyAppState extends ConsumerState<MyApp>
       // time.
       unawaited(_autoUpdateLibrary());
       unawaited(autoSyncIfDue(ref));
+      // A server that died while the app was in the background is noticed
+      // here, so Browse can offer to start it before a source fails on it.
+      if (isDesktop) unawaited(MExtensionServerPlatform(ref).refreshPhase());
     }
+  }
+
+  /// System Back while the app is locked. The lock screen covers the app
+  /// from outside its navigator, so its PopScope had no route to hold and
+  /// Back popped the pages hidden under it. This observer is registered
+  /// before the router's, so answering here keeps it from them.
+  @override
+  Future<bool> didPopRoute() async => _locked;
+
+  bool get _locked =>
+      !Platform.isLinux &&
+      ref.read(appLockEnabledStateProvider) &&
+      !ref.read(appUnlockedStateProvider);
+
+  /// A desktop quit (Cmd+Q, the last window closed). [dispose] does not run
+  /// when the process exits, so this is where the extension server's Java
+  /// process is stopped; without it, it outlived the app.
+  @override
+  Future<AppExitResponse> didRequestAppExit() {
+    if (!isDesktop) return super.didRequestAppExit();
+    return MExtensionServerPlatform.stopForAppExit(
+      MExtensionServerPlatform(ref).stopServer,
+    );
   }
 
   @override
@@ -476,15 +565,24 @@ class _MyAppState extends ConsumerState<MyApp>
           child: BotToastInit()(context, scaledChild),
         );
         final withBackHandler = !isMobile
-            ? _MouseBackButtonHandler(router: router, child: base)
+            ? MouseBackButtonHandler(router: router, child: base)
             : base;
 
         final locked =
             !Platform.isLinux &&
             ref.watch(appLockEnabledStateProvider) &&
             !ref.watch(appUnlockedStateProvider);
+        // The keys of the library, Browse, Settings and the rest, where a
+        // keyboard is the rule; the readers and the player keep their own.
+        final withShortcuts = isDesktop
+            ? AppShortcutsHandler(
+                router: router,
+                enabled: !onboarding && !locked,
+                child: withBackHandler,
+              )
+            : withBackHandler;
         return AppLayers(
-          app: withBackHandler,
+          app: withShortcuts,
           covers: [
             if (locked) const AppLockScreen(key: ValueKey(AppLockScreen)),
             // Above the lock screen, because a measurement is not worth
@@ -562,260 +660,367 @@ class _MyAppState extends ConsumerState<MyApp>
   @override
   void onWindowMoved() => WindowGeometry.save();
 
+  // The player's full-screen state follows the window, which the system's
+  // own button and shortcut also change: its toggle otherwise showed the
+  // wrong state and its first press did nothing.
+  @override
+  void onWindowEnterFullScreen() =>
+      ref.read(fullscreenProvider.notifier).state = true;
+
+  @override
+  void onWindowLeaveFullScreen() =>
+      ref.read(fullscreenProvider.notifier).state = false;
+
   @override
   void onWindowClose() {
     WindowGeometry.save();
     // Workaround for libepoxy error when closing app; caused by media-kit
-    if (Platform.isLinux) exit(0);
+    if (Platform.isLinux) {
+      // exit() skips the plugin's own cleanup, so the extension server is
+      // signalled first; not awaited, the workaround needs the exit now.
+      MExtensionServerPlatform.stopOwnedServerNow();
+      exit(0);
+    }
   }
+
+  late final _deepLinks = DeepLinkGate(
+    isReady: () {
+      final context = navigatorKey.currentContext;
+      return mounted &&
+          ref.read(onboardingCompletedStateProvider) &&
+          context != null &&
+          context.mounted;
+    },
+    deliver: _handleDeepLink,
+  );
 
   Future<void> _initDeepLinks() async {
     _appLinks = AppLinks();
-    _linkSubscription = _appLinks.uriLinkStream.listen((uri) async {
-      if (uri == lastUri) return; // Debouncing Deep Links
-      lastUri = uri;
-      switch (uri.host) {
-        case "add-repo":
-          final repoName = uri.queryParameters["repo_name"];
-          final repoUrl = uri.queryParameters["repo_url"];
-          final mangaRepoUrls = uri.queryParametersAll["manga_url"];
-          final animeRepoUrls = uri.queryParametersAll["anime_url"];
-          final novelRepoUrls = uri.queryParametersAll["novel_url"];
-          final context = navigatorKey.currentContext;
-          if (context == null || !context.mounted) return;
-          final l10n = context.l10n;
-          // repo_name and repo_url are only labels the link chooses for
-          // itself; the *_url lists are what actually gets installed. Show
-          // those, or a link can borrow a trusted repo's name for its own.
-          final sourcesToAdd = [
-            for (final url in mangaRepoUrls ?? const <String>[])
-              (l10n.manga, url),
-            for (final url in animeRepoUrls ?? const <String>[])
-              (l10n.anime, url),
-            for (final url in novelRepoUrls ?? const <String>[])
-              (l10n.novel, url),
-          ];
-          if (sourcesToAdd.isEmpty) return;
-          showDialog(
-            context: navigatorKey.currentContext!,
-            builder: (BuildContext context) {
-              return ShioriDialog(
-                title: l10n.add_repo,
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        l10n.label_value(l10n.name, repoName ?? l10n.unknown),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(l10n.label_value(l10n.url, repoUrl ?? l10n.unknown)),
-                      const SizedBox(height: 16),
-                      Text(l10n.add_repo_sources_to_add),
-                      const SizedBox(height: 4),
-                      for (final (type, url) in sourcesToAdd)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: SelectableText(l10n.label_value(type, url)),
-                        ),
-                      const SizedBox(height: 16),
-                      Text(
-                        l10n.add_repo_warning,
-                        style: TextStyle(
-                          color: context.shiori.color.error.foreground,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                actions: [
-                  ShioriButton.quiet(
-                    label: l10n.cancel,
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                  ShioriButton(
-                    label: l10n.add,
-                    onPressed: () async {
-                      if (context.mounted) Navigator.of(context).pop();
-
-                      final validUrls = await _checkValidUrls([
-                        ...mangaRepoUrls ?? [],
-                        ...animeRepoUrls ?? [],
-                        ...novelRepoUrls ?? [],
-                      ]);
-
-                      if (!validUrls) {
-                        botToast(l10n.unsupported_repo);
-                        return;
-                      }
-
-                      Future<void> addRepos(
-                        ItemType type,
-                        List<String>? urls,
-                      ) async {
-                        if (urls == null) return;
-                        final current = ref.read(
-                          extensionsRepoStateProvider(type),
-                        );
-                        final existingUrls = current
-                            .map((r) => r.jsonUrl?.trim().toLowerCase())
-                            .whereType<String>()
-                            .toSet();
-                        final newRepos = urls
-                            .where((e) {
-                              final clean = e.trim().toLowerCase();
-                              return !existingUrls.contains(clean) &&
-                                  !existingUrls.contains('$clean/') &&
-                                  !existingUrls.contains(
-                                    clean.endsWith('/')
-                                        ? clean.substring(0, clean.length - 1)
-                                        : clean,
-                                  );
-                            })
-                            .map(
-                              (e) => Repo(
-                                name: repoName,
-                                jsonUrl: e,
-                                website: repoUrl,
-                              ),
-                            )
-                            .toList();
-                        if (newRepos.isEmpty) return;
-                        final updated = [...current, ...newRepos];
-                        await ref
-                            .read(extensionsRepoStateProvider(type).notifier)
-                            .set(updated);
-                      }
-
-                      await Future.wait([
-                        addRepos(ItemType.manga, mangaRepoUrls),
-                        addRepos(ItemType.anime, animeRepoUrls),
-                        addRepos(ItemType.novel, novelRepoUrls),
-                      ]);
-                      botToast(l10n.repo_added);
-                    },
-                  ),
-                ],
-              );
-            },
-          );
-          break;
-        case "add-button":
-          final buttonDataRaw = uri.queryParametersAll["button"];
-          final context = navigatorKey.currentContext;
-          if (context == null || !context.mounted || buttonDataRaw == null) {
-            return;
-          }
-          final l10n = context.l10n;
-          for (final buttonRaw in buttonDataRaw) {
-            final Object? buttonData;
-            try {
-              buttonData = jsonDecode(utf8.decode(base64.decode(buttonRaw)));
-            } catch (_) {
-              continue;
-            }
-            if (buttonData is Map<String, dynamic>) {
-              final customButton = CustomButton.fromJson(buttonData);
-              // The button's code becomes an mpv Lua script, which can touch
-              // the filesystem and spawn processes. Show every line of it
-              // before it is saved, not just the title the link picked.
-              final codeSections = [
-                (l10n.custom_buttons_js_code, customButton.codePress),
-                (l10n.custom_buttons_js_code_long, customButton.codeLongPress),
-                (l10n.custom_buttons_startup, customButton.codeStartup),
-              ].where((s) => s.$2?.trim().isNotEmpty ?? false);
-              await showDialog(
-                context: navigatorKey.currentContext!,
-                builder: (BuildContext context) {
-                  return ShioriDialog(
-                    title: l10n.custom_buttons_add,
-                    content: SingleChildScrollView(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l10n.label_value(
-                              l10n.name,
-                              customButton.title ?? l10n.unknown,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            l10n.custom_buttons_add_warning,
-                            style: TextStyle(
-                              color: context.shiori.color.error.foreground,
-                            ),
-                          ),
-                          for (final (label, code) in codeSections) ...[
-                            const SizedBox(height: 16),
-                            Text(label),
-                            const SizedBox(height: 4),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(8),
-                              color: context.shiori.color.ink2,
-                              child: SelectableText(
-                                code!,
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    actions: [
-                      ShioriButton.quiet(
-                        label: l10n.cancel,
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                      ShioriButton(
-                        label: l10n.add,
-                        onPressed: () async {
-                          if (context.mounted) Navigator.of(context).pop();
-                          final pos = await customButtonRepository.count();
-                          await customButtonRepository.save(
-                            customButton
-                              ..pos = pos
-                              ..isFavourite = false
-                              ..id = null,
-                          );
-                          botToast(l10n.custom_buttons_added);
-                        },
-                      ),
-                    ],
-                  );
-                },
-              );
-            }
-          }
-          break;
-        default:
-      }
+    // A link held during the first run is shown once it is over, in the frame
+    // after, when the router's navigator is there for its dialog. One held
+    // before the first frame, once that frame is done.
+    ref.listenManual(onboardingCompletedStateProvider, (_, completed) {
+      if (!completed) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _deepLinks.retry());
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _deepLinks.retry());
+    _linkSubscription = _appLinks.uriLinkStream.listen(_deepLinks.receive);
   }
 
-  Future<bool> _checkValidUrls(List<String> urls) async {
-    final http = MClient.init(reqcopyWith: {'useDartHttpClient': true});
-    for (final url in urls) {
-      try {
-        final req = await http.get(Uri.parse(url));
-        final sourceList = (jsonDecode(req.body) as List).map(
-          (e) => Source.fromJson(e),
+  Future<void> _handleDeepLink(Uri uri) async {
+    switch (uri.host) {
+      case "add-repo":
+        final repoName = uri.queryParameters["repo_name"];
+        final repoUrl = uri.queryParameters["repo_url"];
+        final mangaRepoUrls = uri.queryParametersAll["manga_url"];
+        final animeRepoUrls = uri.queryParametersAll["anime_url"];
+        final novelRepoUrls = uri.queryParametersAll["novel_url"];
+        final context = navigatorKey.currentContext;
+        if (context == null || !context.mounted) return;
+        final l10n = context.l10n;
+        // repo_name and repo_url are only labels the link chooses for
+        // itself; the *_url lists are what actually gets installed. Show
+        // those, or a link can borrow a trusted repo's name for its own.
+        final sourcesToAdd = [
+          for (final url in mangaRepoUrls ?? const <String>[])
+            (l10n.manga, url),
+          for (final url in animeRepoUrls ?? const <String>[])
+            (l10n.anime, url),
+          for (final url in novelRepoUrls ?? const <String>[])
+            (l10n.novel, url),
+        ];
+        if (sourcesToAdd.isEmpty) return;
+        showDialog(
+          context: navigatorKey.currentContext!,
+          builder: (BuildContext context) {
+            return ShioriDialog(
+              title: l10n.add_repo,
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(l10n.label_value(l10n.name, repoName ?? l10n.unknown)),
+                    const SizedBox(height: 8),
+                    Text(l10n.label_value(l10n.url, repoUrl ?? l10n.unknown)),
+                    const SizedBox(height: 16),
+                    Text(l10n.add_repo_sources_to_add),
+                    const SizedBox(height: 4),
+                    for (final (type, url) in sourcesToAdd)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: SelectableText(l10n.label_value(type, url)),
+                      ),
+                    const SizedBox(height: 16),
+                    Text(
+                      l10n.add_repo_warning,
+                      style: TextStyle(
+                        color: context.shiori.color.error.foreground,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                ShioriButton.quiet(
+                  label: l10n.cancel,
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+                ShioriButton(
+                  label: l10n.add,
+                  onPressed: () async {
+                    if (context.mounted) Navigator.of(context).pop();
+
+                    final toAdd = await reposToAddFromLink(
+                      urls: {
+                        ItemType.manga: mangaRepoUrls ?? const [],
+                        ItemType.anime: animeRepoUrls ?? const [],
+                        ItemType.novel: novelRepoUrls ?? const [],
+                      },
+                      current: (type) =>
+                          ref.read(extensionsRepoStateProvider(type)),
+                      resolve: (url) =>
+                          ref.read(getRepoInfosProvider(jsonUrl: url).future),
+                    );
+                    if (toAdd == null) {
+                      botToast(l10n.unsupported_repo);
+                      return;
+                    }
+                    for (final MapEntry(key: type, value: repos)
+                        in toAdd.entries) {
+                      await ref
+                          .read(extensionsRepoStateProvider(type).notifier)
+                          .set([
+                            ...ref.read(extensionsRepoStateProvider(type)),
+                            ...repos,
+                          ]);
+                    }
+                    botToast(l10n.repo_added);
+                  },
+                ),
+              ],
+            );
+          },
         );
-        if (sourceList.firstOrNull?.name == null) {
-          return false;
+        break;
+      case "add-button":
+        final buttonDataRaw = uri.queryParametersAll["button"];
+        final context = navigatorKey.currentContext;
+        if (context == null || !context.mounted || buttonDataRaw == null) {
+          return;
         }
-      } catch (err, stackTrace) {
-        recordError(err, stack: stackTrace, source: 'main');
-        return false;
+        final l10n = context.l10n;
+        for (final buttonRaw in buttonDataRaw) {
+          final Object? buttonData;
+          try {
+            buttonData = jsonDecode(utf8.decode(base64.decode(buttonRaw)));
+          } catch (_) {
+            continue;
+          }
+          if (buttonData is Map<String, dynamic>) {
+            final customButton = CustomButton.fromJson(buttonData);
+            // The button's code becomes an mpv Lua script, which can touch
+            // the filesystem and spawn processes. Show every line of it
+            // before it is saved, not just the title the link picked.
+            final codeSections = [
+              (l10n.custom_buttons_js_code, customButton.codePress),
+              (l10n.custom_buttons_js_code_long, customButton.codeLongPress),
+              (l10n.custom_buttons_startup, customButton.codeStartup),
+            ].where((s) => s.$2?.trim().isNotEmpty ?? false);
+            await showDialog(
+              context: navigatorKey.currentContext!,
+              builder: (BuildContext context) {
+                return ShioriDialog(
+                  title: l10n.custom_buttons_add,
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.label_value(
+                            l10n.name,
+                            customButton.title ?? l10n.unknown,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          l10n.custom_buttons_add_warning,
+                          style: TextStyle(
+                            color: context.shiori.color.error.foreground,
+                          ),
+                        ),
+                        for (final (label, code) in codeSections) ...[
+                          const SizedBox(height: 16),
+                          Text(label),
+                          const SizedBox(height: 4),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(8),
+                            color: context.shiori.color.ink2,
+                            child: SelectableText(
+                              code!,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    ShioriButton.quiet(
+                      label: l10n.cancel,
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                    ShioriButton(
+                      label: l10n.add,
+                      onPressed: () async {
+                        if (context.mounted) Navigator.of(context).pop();
+                        final pos = await customButtonRepository.count();
+                        await customButtonRepository.save(
+                          customButton
+                            ..pos = pos
+                            ..isFavourite = false
+                            ..id = null,
+                        );
+                        botToast(l10n.custom_buttons_added);
+                      },
+                    ),
+                  ],
+                );
+              },
+            );
+          }
+        }
+        break;
+      case "koharu":
+        await _handleKoharuDeepLink(uri);
+        break;
+      default:
+    }
+  }
+
+  Future<void> _handleKoharuDeepLink(Uri uri) async {
+    final context = navigatorKey.currentContext;
+    if (context == null || !context.mounted) return;
+    if (!isMobile) {
+      try {
+        await windowManager.show();
+        await windowManager.focus();
+      } catch (_) {}
+    }
+
+    final action = uri.pathSegments.isNotEmpty
+        ? uri.pathSegments.first.toLowerCase()
+        : 'locate';
+    final rawName = (uri.queryParameters['name'] ?? '').trim();
+    final rawPath = (uri.queryParameters['path'] ?? '').trim();
+    final pageParam = int.tryParse((uri.queryParameters['page'] ?? '').trim());
+
+    final settings = await ref.read(koharuSettingsProvider.future);
+    final native = ref.read(koharuNativeBridgeProvider);
+    final matcher = ref.read(koharuMatcherProvider);
+
+    KoharuProjectInfo? project;
+    final candidates = <String>[
+      if (rawPath.isNotEmpty) rawPath,
+      if (rawName.isNotEmpty)
+        p.join(settings.resolvedProjectsDirectory, '$rawName.khr'),
+    ];
+    for (final candidate in candidates) {
+      if (await File(candidate).exists()) {
+        try {
+          project = await native.inspectProject(candidate);
+          break;
+        } catch (_) {}
       }
     }
-    return true;
+    if (project == null && rawName.isNotEmpty) {
+      final listed =
+          ref.read(koharuProjectsProvider).asData?.value ??
+          await ref.read(koharuProjectsProvider.future).catchError((_) => const <KoharuProjectInfo>[]);
+      project = matcher.matchProjectByTitle(rawName, listed);
+    }
+
+    final List<Manga> allMangas = () {
+      try {
+        return mangaRepository.getAll();
+      } catch (_) {
+        return const <Manga>[];
+      }
+    }();
+
+    Manga? linkedManga;
+    if (project != null) {
+      linkedManga = matcher
+          .matchMangasForProject(project, allMangas, settings)
+          .firstOrNull;
+    } else if (rawName.isNotEmpty) {
+      final synthetic = KoharuProjectInfo(
+        name: rawName,
+        path: rawPath.isNotEmpty ? rawPath : rawName,
+        documentId: '',
+        revision: 0,
+        pageOrderEpoch: 0,
+        pageCount: 0,
+        detectedPageCount: 0,
+        ocrPageCount: 0,
+        inpaintedPageCount: 0,
+        translatedPageCount: 0,
+        totalTextBlocks: 0,
+        translatedTextBlocks: 0,
+        lastModifiedMs: 0,
+        isOpenInKoharu: false,
+      );
+      linkedManga = matcher
+          .matchMangasForProject(synthetic, allMangas, settings)
+          .firstOrNull;
+    }
+
+    if (!context.mounted) return;
+    final router = ref.read(routerProvider);
+
+    if (action == 'read') {
+      if (project != null) {
+        await openKoharuInNativeReader(
+          context: context,
+          ref: ref,
+          project: project,
+          initialPageIndex: pageParam,
+          linkedManga: linkedManga,
+        );
+        return;
+      }
+      if (linkedManga?.id != null) {
+        botToast(
+          'Opening linked manga "$rawName" in library',
+          tone: ShioriToastTone.info,
+          second: 3,
+        );
+        unawaited(router.push('/manga-reader/detail', extra: linkedManga!.id!));
+        return;
+      }
+      botToast(
+        rawName.isNotEmpty
+            ? 'Could not find Koharu project "$rawName"'
+            : 'Could not find Koharu project',
+        tone: ShioriToastTone.warning,
+        second: 4,
+      );
+      unawaited(router.push('/koharu', extra: rawName));
+      return;
+    }
+
+    // Default / `locate`: open linked library manga if matched, else open Koharu Hub filtered to project.
+    if (linkedManga?.id != null) {
+      unawaited(router.push('/manga-reader/detail', extra: linkedManga!.id!));
+      return;
+    }
+    final query = rawName.isNotEmpty ? rawName : (project?.name ?? '');
+    unawaited(router.push('/koharu', extra: query));
   }
 
   Future<void> _setupMpvConfig() async {
@@ -883,18 +1088,62 @@ class _MyAppState extends ConsumerState<MyApp>
   }
 }
 
-class _MouseBackButtonHandler extends StatelessWidget {
+/// What an add-repo link adds, by library: each of [urls] resolved by
+/// [resolve] as Settings resolves an address typed in, and saved under the
+/// index address it resolved to. The link checked them on its own, taking only
+/// a plain JSON list of sources, so a store Settings adds (a .pb, an index
+/// object, a folder address) was "unsupported" from a link. Those already in
+/// [current] are left out. Null, so nothing is added, when one of them is not
+/// a repository.
+@visibleForTesting
+Future<Map<ItemType, List<Repo>>?> reposToAddFromLink({
+  required Map<ItemType, List<String>> urls,
+  required List<Repo> Function(ItemType type) current,
+  required Future<Repo?> Function(String url) resolve,
+}) async {
+  String? key(String? url) {
+    final clean = url?.trim().toLowerCase();
+    if (clean == null || !clean.endsWith('/')) return clean;
+    return clean.substring(0, clean.length - 1);
+  }
+
+  final toAdd = <ItemType, List<Repo>>{};
+  for (final MapEntry(key: type, value: typeUrls) in urls.entries) {
+    final known = {for (final repo in current(type)) key(repo.jsonUrl)};
+    for (final url in typeUrls) {
+      final repo = await resolve(url);
+      if (repo == null) return null;
+      final keys = {key(url), key(repo.jsonUrl)}..remove(null);
+      if (keys.any(known.contains)) continue;
+      known.addAll(keys);
+      (toAdd[type] ??= []).add(repo);
+    }
+  }
+  return toAdd;
+}
+
+@visibleForTesting
+class MouseBackButtonHandler extends StatelessWidget {
   final GoRouter router;
   final Widget child;
 
-  const _MouseBackButtonHandler({required this.router, required this.child});
+  const MouseBackButtonHandler({
+    super.key,
+    required this.router,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
     return Listener(
       onPointerDown: (event) {
-        if (event.buttons & kBackMouseButton != 0) {
-          if (router.canPop()) router.pop();
+        // As system Back does: router.pop() popped unconditionally, closing
+        // the busy dialog of a restore, a confirmation that must be
+        // answered, or a web view rather than going back in it. canPop()
+        // first, as popRoute() reads the current match, which there is none
+        // of while the first run covers the router.
+        if (event.buttons & kBackMouseButton != 0 && router.canPop()) {
+          unawaited(router.routerDelegate.popRoute());
         }
       },
       child: child,

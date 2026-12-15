@@ -159,7 +159,11 @@ class _TtsSettingsTabState extends ConsumerState<TtsSettingsTab> {
               onChanged: (value) {
                 final code = value == systemDefault ? null : value;
                 ref.read(ttsLanguageStateProvider.notifier).set(code);
-                if (code != null) NovelTtsService.instance.setLanguage(code);
+                if (code != null) {
+                  NovelTtsService.instance.setLanguage(code);
+                } else {
+                  NovelTtsService.instance.clearLanguage();
+                }
               },
             )
           else

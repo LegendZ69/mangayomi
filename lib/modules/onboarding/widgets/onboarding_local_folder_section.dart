@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/l10n/generated/app_localizations.dart';
 import 'package:mangayomi/models/manga.dart';
 import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/modules/library/providers/file_scanner.dart';
+import 'package:mangayomi/modules/library/providers/local_scan_report.dart';
 import 'package:mangayomi/modules/onboarding/widgets/onboarding_folder_status.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/providers/storage_provider.dart';
@@ -14,6 +14,39 @@ import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/utils/local_directory_access.dart';
 import 'package:path/path.dart' as p;
 import 'package:shiori/shiori.dart';
+
+/// The start of the links the scan gives the titles of the folder at [path].
+///
+/// The name the folder list keeps for it, which is not always the folder's
+/// own: 'local' is taken by the app's folder, so one picked under that name is
+/// stored as 'Local', a name already in use gets a number, and a folder that
+/// was already on the list keeps the name it was given there.
+@visibleForTesting
+String localLinkPrefix(List<LocalFolder> folders, String path) {
+  final stored = folders
+      .where((folder) => folder.path == path.trim())
+      .firstOrNull
+      ?.name;
+  return '${stored ?? p.basename(path)}/';
+}
+
+/// Scans with the folder list as it is now.
+///
+/// A scan already under way read the list before the folder was added, and
+/// one that has just ended is handed back until it is disposed of: neither has
+/// looked at the new folder, which then read as empty.
+@visibleForTesting
+Future<void> scanWithCurrentFolders(ProviderContainer container) async {
+  if (container.read(localScanStateProvider).running) {
+    try {
+      await container.read(scanLocalLibraryProvider.future);
+    } catch (_) {
+      // That scan's failure is its own; the one below is what was asked for.
+    }
+  }
+  container.invalidate(scanLocalLibraryProvider);
+  await container.read(scanLocalLibraryProvider.future);
+}
 
 /// Section for adding and managing a folder of the user's own local files during onboarding.
 class OnboardingLocalFolderSection extends ConsumerStatefulWidget {
@@ -79,11 +112,7 @@ class _OnboardingLocalFolderSectionState
 
   /// Adds a folder of the user's own files.
   Future<void> _addLocalFolder() async {
-    final path =
-        await LocalDirectoryAccess.pickDirectory() ??
-        await FilePicker.getDirectoryPath(
-          linuxOptions: const LinuxOptions(lockParentWindow: true),
-        );
+    final path = await LocalDirectoryAccess.pickFolder();
     if (path == null || !mounted) return;
     final folders = ref.read(localFoldersStateProvider).toList();
     if (!folders.any((folder) => folder.path == path)) {
@@ -108,12 +137,15 @@ class _OnboardingLocalFolderSectionState
     widget.onFolderChanged?.call(true);
 
     try {
-      await ref.read(scanLocalLibraryProvider.future);
+      await scanWithCurrentFolders(ref.container);
     } finally {
       if (mounted) {
         setState(() {
           _scanningFolder = false;
-          final prefix = '${p.basename(path)}/';
+          final prefix = localLinkPrefix(
+            ref.read(localFoldersStateProvider),
+            path,
+          );
           final mine = mangaRepository
               .getLocalArchive()
               .where((manga) => (manga.link ?? '').startsWith(prefix))

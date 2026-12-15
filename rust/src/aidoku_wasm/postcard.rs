@@ -38,7 +38,13 @@ impl<'a> PostcardReader<'a> {
     }
 
     fn need(&self, n: usize) -> PResult<()> {
-        if self.offset + n > self.data.len() {
+        // `n` can be a guest-supplied length near `usize::MAX`: a wrapping
+        // sum would pass the check and the slice after it would panic.
+        if self
+            .offset
+            .checked_add(n)
+            .is_none_or(|end| end > self.data.len())
+        {
             Err(PostcardError::UnexpectedEof)
         } else {
             Ok(())
@@ -301,4 +307,44 @@ fn zigzag_encode64(v: i64) -> u64 {
 
 fn zigzag_decode64(v: u64) -> i64 {
     ((v >> 1) as i64) ^ -((v & 1) as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_length_is_an_error_not_a_panic() {
+        // One byte, then a ten-byte varint for u64::MAX as the string length.
+        let data = [
+            0x41, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01,
+        ];
+        let mut reader = PostcardReader::new(&data);
+        reader.read_u8().unwrap();
+        assert!(matches!(
+            reader.read_string(),
+            Err(PostcardError::UnexpectedEof)
+        ));
+        let mut reader = PostcardReader::new(&data);
+        reader.read_u8().unwrap();
+        assert!(matches!(
+            reader.read_bytes(),
+            Err(PostcardError::UnexpectedEof)
+        ));
+    }
+
+    #[test]
+    fn string_round_trips() {
+        let mut writer = PostcardWriter::new();
+        writer.write_string("héllo");
+        writer.write_bytes(&[1, 2, 3]);
+        let bytes = writer.into_bytes();
+        let mut reader = PostcardReader::new(&bytes);
+        assert_eq!(reader.read_string().unwrap(), "héllo");
+        assert_eq!(reader.read_bytes().unwrap(), vec![1, 2, 3]);
+        assert!(matches!(
+            reader.read_u8(),
+            Err(PostcardError::UnexpectedEof)
+        ));
+    }
 }

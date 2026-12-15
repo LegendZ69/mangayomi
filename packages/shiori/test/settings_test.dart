@@ -168,6 +168,47 @@ void main() {
     expect(picked, 'Noto Serif');
   });
 
+  for (final density in ShioriDensity.values) {
+    testWidgets(
+      'showShioriChoice opens with a far option in view (${density.name})',
+      (tester) async {
+        await tester.pumpWidget(
+          _host(
+            density: density,
+            Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showShioriChoice<int>(
+                  context,
+                  title: 'Font',
+                  selected: 120,
+                  options: [
+                    for (var i = 0; i < 200; i++) ShioriChoice(i, 'Option $i'),
+                  ],
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+
+        final viewport = tester.getRect(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        final row = tester.getRect(
+          find.widgetWithText(ListTile, 'Option 120', skipOffstage: false),
+        );
+        expect(row.top, greaterThanOrEqualTo(viewport.top));
+        expect(row.bottom, lessThanOrEqualTo(viewport.bottom));
+      },
+    );
+  }
+
   testWidgets('showShioriMultiChoice returns what is checked on confirm', (
     tester,
   ) async {
@@ -457,6 +498,34 @@ void main() {
 
       expect(result(), isNull);
       expect(find.byType(TextField), findsNothing);
+    });
+
+    testWidgets('fits a short window with the keyboard up', (tester) async {
+      // A phone in landscape: the keyboard leaves the dialog a sliver.
+      tester.view.physicalSize = const Size(640, 360);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _host(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showShioriPrompt(
+                context,
+                title: 'Repository URL',
+                message: 'Paste the address of the repository to add.',
+                confirmLabel: 'Add',
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(TextField), findsOneWidget);
     });
   });
 

@@ -13,6 +13,9 @@ class Deobfuscator {
       }
 
       final closingIndex = getMatchingBracketIndex(idx, inputString);
+      // Unbalanced: nothing left to evaluate. Carrying on with -1 restarts
+      // the scan at 0 and never ends.
+      if (closingIndex < 0) break;
 
       if (chr == '[') {
         final digit = calculateDigit(inputString.substring(idx, closingIndex));
@@ -20,11 +23,13 @@ class Deobfuscator {
       } else {
         evaluatedString.write('.');
 
-        if (inputString[closingIndex + 1] == '[') {
+        if (closingIndex + 1 < inputString.length &&
+            inputString[closingIndex + 1] == '[') {
           final skippingIndex = getMatchingBracketIndex(
             closingIndex + 1,
             inputString,
           );
+          if (skippingIndex < 0) break;
           idx = skippingIndex + 1;
           continue;
         }

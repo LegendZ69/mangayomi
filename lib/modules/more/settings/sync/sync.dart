@@ -321,9 +321,11 @@ class _LoginDialogState extends ConsumerState<_LoginDialog> {
       _loading = true;
       _error = '';
     });
+    // Trimmed, as the button checks it: a pasted space would otherwise end
+    // up in the host, or fail to parse.
     final res = await ref
         .read(syncServerProvider(syncId: 1).notifier)
-        .login(l10n, _server.text);
+        .login(l10n, _server.text.trim());
     if (!mounted) return;
     if (!res.$1) {
       setState(() {

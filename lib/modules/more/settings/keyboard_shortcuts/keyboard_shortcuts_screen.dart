@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/modules/anime/utils/player_shortcuts.dart';
+import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
 import 'package:mangayomi/modules/reader_common/mixins/reader_gestures.dart';
 import 'package:mangayomi/modules/reader_common/key_bindings.dart';
 import 'package:mangayomi/modules/more/settings/player/providers/player_state_provider.dart';
@@ -13,7 +14,7 @@ import 'package:shiori/shiori.dart';
 /// The reader's and the player's keys, each rebound in place: tap a row,
 /// press the keys, and the row shows them. The fixed keys (? and F1, the
 /// frame steps, Anime4K) are left out; the lists in the reader and the
-/// player still show them.
+/// player still show them. The app's own keys, fixed, are listed after.
 class KeyboardShortcutsScreen extends ConsumerStatefulWidget {
   const KeyboardShortcutsScreen({super.key});
 
@@ -24,7 +25,9 @@ class KeyboardShortcutsScreen extends ConsumerStatefulWidget {
 
 class _KeyboardShortcutsScreenState
     extends ConsumerState<KeyboardShortcutsScreen> {
-  final _focus = FocusNode();
+  /// Holds the focus while waiting for a key, so the app's shortcuts leave
+  /// that key to it.
+  final _focus = KeyCaptureFocusNode();
   Enum? _listening;
   String? _error;
 
@@ -39,7 +42,13 @@ class _KeyboardShortcutsScreenState
       _listening = shortcut;
       _error = null;
     });
-    if (shortcut != null) _focus.requestFocus();
+    if (shortcut != null) {
+      _focus.requestFocus();
+    } else {
+      // The app's shortcuts are back; the key just bound stays this
+      // screen's, as focus only moves once the key has been handled.
+      _focus.unfocus();
+    }
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -138,6 +147,17 @@ class _KeyboardShortcutsScreenState
               for (final shortcut in ReaderShortcut.values)
                 if (defaultKeyBindings.containsKey(shortcut)) row(shortcut),
             ]);
+            // Fixed for now, so listed rather than rebound.
+            final app = _card(l10n.group_app, [
+              for (final (label, keys) in appShortcutRows(context))
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: ShioriSpace.s16,
+                    vertical: ShioriSpace.s4,
+                  ),
+                  child: KeyboardShortcutRow(label: label, keys: keys),
+                ),
+            ]);
             // Side by side where there is room, stacked on narrow windows so
             // the keys never run into the labels.
             return SingleChildScrollView(
@@ -148,12 +168,17 @@ class _KeyboardShortcutsScreenState
                       spacing: ShioriSpace.s12,
                       children: [
                         Expanded(child: player),
-                        Expanded(child: reader),
+                        Expanded(
+                          child: Column(
+                            spacing: ShioriSpace.s12,
+                            children: [reader, app],
+                          ),
+                        ),
                       ],
                     )
                   : Column(
                       spacing: ShioriSpace.s12,
-                      children: [player, reader],
+                      children: [player, reader, app],
                     ),
             );
           },

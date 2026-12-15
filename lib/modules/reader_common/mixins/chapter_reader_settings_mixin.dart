@@ -38,10 +38,9 @@ mixin ChapterReaderSettingsMixin on ChapterControllerMixin {
   /// No-op in incognito mode.
   void setChapterBookmarked() {
     if (incognitoMode) return;
-    final isBookmarked = getChapterBookmarked();
-    final chap = chapter;
-    chap.isBookmarked = !isBookmarked;
-    chapterRepository.save(chap);
+    // On the stored row, as the chapter list does: the progress saves take
+    // the bookmark from there, not from [chapter].
+    chapterRepository.setBookmarked(chapter.id!, !getChapterBookmarked());
   }
 
   /// Returns whether the current [chapter] is bookmarked.

@@ -76,18 +76,31 @@ class GetIsolateService {
   final List<Completer<_IsolateWorker>> _pendingWorkers = [];
   static const int _poolSize = 4;
 
-  Future<void> start() async {
-    if (!_isRunning) {
-      try {
-        final rootToken = RootIsolateToken.instance!;
-        for (int i = 0; i < _poolSize; i++) {
-          final worker = _IsolateWorker();
-          await worker.start(rootToken);
-          _workers.add(worker);
-        }
-        _isRunning = true;
-      } catch (_) {
-        await stop();
+  Future<void>? _starting;
+
+  // Concurrent first requests (a global search over several LNReader
+  // sources) share one start, or each would spawn a pool of its own.
+  Future<void> start() {
+    if (_isRunning) return Future.value();
+    return _starting ??= _start().whenComplete(() => _starting = null);
+  }
+
+  Future<void> _start() async {
+    final started = <_IsolateWorker>[];
+    try {
+      final rootToken = RootIsolateToken.instance!;
+      for (int i = 0; i < _poolSize; i++) {
+        final worker = _IsolateWorker();
+        started.add(worker);
+        await worker.start(rootToken);
+      }
+      _workers.addAll(started);
+      _isRunning = true;
+    } catch (_) {
+      // stop() only stops a running pool: these, the one whose handshake
+      // failed included, would otherwise live until the app exits.
+      for (final worker in started) {
+        await worker.stop();
       }
     }
   }
@@ -101,7 +114,14 @@ class GetIsolateService {
 
     await initializeDateFormatting();
 
-    isar = await StorageProvider().initDB(null, inspector: kDebugMode);
+    // The main isolate has opened (and seeded) the database already: this
+    // one only reads it. The startup writes would mark every tracker as
+    // refreshing again, with nothing left to clear it this session.
+    isar = await StorageProvider().initDB(
+      null,
+      inspector: kDebugMode,
+      startupTasks: false,
+    );
 
     final receivePort = ReceivePort();
     Zone.current

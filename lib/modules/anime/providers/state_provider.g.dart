@@ -100,7 +100,7 @@ final class VideoFiltersStateProvider
   }
 }
 
-String _$videoFiltersStateHash() => r'60884e50d009d208b3a555d9516e90d70363f622';
+String _$videoFiltersStateHash() => r'70396813237afc6edd954876f1c43250c5a37678';
 
 /// The player's picture adjustments, kept from one episode to the next.
 

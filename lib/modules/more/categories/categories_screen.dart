@@ -30,12 +30,12 @@ class _CategoriesScreenState extends ConsumerState<CategoriesScreen>
   @override
   void initState() {
     super.initState();
-    var types = hiddenItemTypes(ref.read(hideItemsStateProvider));
-    // Anime-only layout: only manage anime categories.
-    if (ref.read(animeOnlyTvModeProvider)) {
-      types = types.where((t) => t == ItemType.anime).toList();
-    }
-    _visibleTabTypes = types;
+    // Anime-only TV layout: only manage anime categories. Forced rather than
+    // intersected with the hidden types, as Statistics does: the anime
+    // library can be hidden from that list, and the screen was left empty.
+    _visibleTabTypes = ref.read(animeOnlyTvModeProvider)
+        ? const [ItemType.anime]
+        : hiddenItemTypes(ref.read(hideItemsStateProvider));
     final requestedIndex = widget.data.$2;
     final requestedType =
         requestedIndex >= 0 && requestedIndex < ItemType.values.length

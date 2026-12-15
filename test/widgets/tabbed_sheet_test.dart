@@ -115,6 +115,49 @@ void main() {
     expect(between, lessThan(tall));
   });
 
+  testWidgets('a tab that grows from its own state takes the sheet with it', (
+    tester,
+  ) async {
+    // The tab on show is a different copy from the one measured off screen,
+    // so a setState inside it only changes the visible one. The novel
+    // reader's settings tab is like this: its mode lives in local state.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => customDraggableTabBar(
+                context: context,
+                vsync: const TestVSync(),
+                tabs: const [Tab(text: 'A')],
+                children: const [_Grows()],
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    final before = tester.getSize(find.byType(TabBarView)).height;
+
+    await tester.tap(find.text('grow'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(TabBarView)).height,
+      moreOrLessEquals(before + 200, epsilon: 1),
+    );
+
+    await tester.tap(find.text('grow'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byType(TabBarView)).height,
+      moreOrLessEquals(before, epsilon: 1),
+      reason: 'shrinking back leaves no empty band under the content',
+    );
+  });
+
   testWidgets('turns see-through on its tab while asked to', (tester) async {
     final clear = ValueNotifier(true);
     await open(tester, seeThrough: clear);
@@ -135,6 +178,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(alpha(), 1);
   });
+}
+
+/// A tab whose height comes from its own setState.
+class _Grows extends StatefulWidget {
+  const _Grows();
+
+  @override
+  State<_Grows> createState() => _GrowsState();
+}
+
+class _GrowsState extends State<_Grows> {
+  bool _tall = false;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      TextButton(
+        onPressed: () => setState(() => _tall = !_tall),
+        child: const Text('grow'),
+      ),
+      if (_tall) const SizedBox(height: 200),
+    ],
+  );
 }
 
 class _Host extends StatefulWidget {

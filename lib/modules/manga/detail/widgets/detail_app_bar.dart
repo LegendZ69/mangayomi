@@ -3,12 +3,15 @@ import 'package:shiori/shiori.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/models/manga.dart';
+import 'package:mangayomi/modules/library/providers/library_filter_provider.dart';
 import 'package:mangayomi/modules/manga/detail/providers/state_providers.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/download_quick_menu.dart';
 import 'package:mangayomi/modules/more/categories/providers/isar_providers.dart';
 import 'package:mangayomi/modules/widgets/tv_menu.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
+import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 
 /// The detail page's app bar: the normal title/actions bar, or - while a
 /// long-press has put the chapter list into multi-select - a count plus
@@ -30,6 +33,10 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
   final VoidCallback onShowFilterMenu;
   final Future<void> Function(int value) onOverflowAction;
 
+  /// Whether the series can be shown in the file manager: on the desktops,
+  /// unless a test says otherwise.
+  final bool? canReveal;
+
   const DetailAppBar({
     super.key,
     required this.manga,
@@ -40,6 +47,7 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
     required this.onDownload,
     required this.onShowFilterMenu,
     required this.onOverflowAction,
+    this.canReveal,
   });
 
   @override
@@ -60,6 +68,23 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
     final isNotFiltering = ref.watch(
       chapterFilterResultStateProvider(manga: manga),
     );
+    // Offered only when something of the series is on this device: always
+    // for a local one, for another once one of its chapters is downloaded.
+    final revealable = canReveal ?? canRevealInFileManager;
+    final downloadedIds = revealable && !isLocalArchive
+        ? ref.watch(downloadedChapterIdsProvider).asData?.value ?? const {}
+        : const <int>{};
+    final onDisk =
+        revealable &&
+        (isLocalArchive ||
+            manga.chapters.any((c) => downloadedIds.contains(c.id)));
+    final koharuEnabled =
+        isDesktop &&
+        itemType == ItemType.manga &&
+        (ref.watch(koharuSettingsProvider).asData?.value.enabled ?? true);
+    final koharuProject = koharuEnabled
+        ? watchMatchedKoharuProject(ref, manga)
+        : null;
 
     return isLongPressed
         ? Container(
@@ -183,6 +208,7 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
                       if (manga.favorite! && checkCategoryList)
                         (l10n.set_categories, 1),
                       if (!isLocalArchive) (l10n.share, 2),
+                      if (!isLocalArchive) (l10n.copy_link, 7),
                       (l10n.migrate, 3),
                       (l10n.mass_migration_title, 6),
                       if (!isLocalArchive) (l10n.extension_settings, 4),
@@ -229,6 +255,12 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
                         icon: Symbols.share_rounded,
                         onSelected: () => onOverflowAction(2),
                       ),
+                    if (!isLocalArchive)
+                      ShioriMenuItem(
+                        label: l10n.copy_link,
+                        icon: Symbols.link_rounded,
+                        onSelected: () => onOverflowAction(7),
+                      ),
                     null,
                     ShioriMenuItem(
                       label: l10n.migrate,
@@ -252,6 +284,33 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
                       icon: Symbols.ios_share_rounded,
                       onSelected: () => onOverflowAction(5),
                     ),
+                    if (onDisk)
+                      ShioriMenuItem(
+                        label: revealLabel(l10n),
+                        icon: Symbols.folder_open_rounded,
+                        onSelected: () => onOverflowAction(8),
+                      ),
+                    if (koharuEnabled) ...[
+                      null,
+                      ShioriMenuItem(
+                        label: 'Send to Better Koharu GCP',
+                        icon: Symbols.translate_rounded,
+                        onSelected: () => onOverflowAction(9),
+                      ),
+                      if (koharuProject != null)
+                        ShioriMenuItem(
+                          label: 'Read Koharu Translation',
+                          icon: Symbols.menu_book_rounded,
+                          onSelected: () => onOverflowAction(11),
+                        ),
+                      ShioriMenuItem(
+                        label: koharuProject != null
+                            ? 'Change Linked Koharu Project...'
+                            : 'Link Koharu Project...',
+                        icon: Symbols.link_rounded,
+                        onSelected: () => onOverflowAction(10),
+                      ),
+                    ],
                   ],
                 ),
             ],

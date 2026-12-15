@@ -14,9 +14,15 @@ import 'package:mangayomi/services/sync/sync_transport.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 
 class SyncApiClient {
-  SyncApiClient(this._http);
+  SyncApiClient(this._http, {this.syncTimeout = const Duration(minutes: 5)});
 
   final http.Client _http;
+
+  /// How long one sync request may take. The client has no timeout of its
+  /// own: a connection dropped without a reset (the computer asleep, another
+  /// network) left the sync running for good, and every later one waiting
+  /// on it. Generous, as a first sync sends thousands of rows a request.
+  final Duration syncTimeout;
 
   /// The highest protocol version this build speaks. Sent nowhere - the
   /// server advertises what it supports via GET /api/version and this is
@@ -44,14 +50,16 @@ class SyncApiClient {
     String accessToken,
     Map<String, dynamic> body,
   ) async {
-    final response = await _http.post(
-      Uri.parse('$server/api/sync/v1'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Cookie': 'id=$accessToken',
-      },
-      body: jsonEncode(body),
-    );
+    final response = await _http
+        .post(
+          Uri.parse('$server/api/sync/v1'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Cookie': 'id=$accessToken',
+          },
+          body: jsonEncode(body),
+        )
+        .timeout(syncTimeout);
     if (response.statusCode != 200) {
       throw SyncRefused.fromBody(response.statusCode, response.bodyBytes);
     }

@@ -23,7 +23,9 @@ import 'package:mangayomi/services/get_detail.dart';
 import 'package:mangayomi/services/search.dart';
 import 'package:mangayomi/services/source_code_errors.dart';
 import 'package:mangayomi/utils/date.dart';
+import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
+import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:mangayomi/utils/language.dart';
 import 'package:mangayomi/modules/widgets/global_search_result_card.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -41,10 +43,15 @@ class MigrationScreen extends ConsumerStatefulWidget {
 class _MigrationScreenScreenState extends ConsumerState<MigrationScreen> {
   String _query = "";
   final _textEditingController = TextEditingController();
-  late final List<Source> sourceList =
-      ref.read(onlyIncludePinnedSourceStateProvider)
-      ? sourceRepository.getPinnedByItemType(widget.manga.itemType)
-      : sourceRepository.getAddedByItemType(widget.manga.itemType);
+  late final List<Source> sourceList = () {
+    final sources = ref.read(onlyIncludePinnedSourceStateProvider)
+        ? sourceRepository.getPinnedByItemType(widget.manga.itemType)
+        : sourceRepository.getAddedByItemType(widget.manga.itemType);
+    // NSFW sources hidden in Browse and the global search stay hidden here:
+    // they used to be listed and searched, covers and all.
+    if (ref.read(showNSFWStateProvider)) return sources;
+    return sources.where((e) => !(e.isNsfw ?? false)).toList();
+  }();
   // A few sources search at a time, as in the global search: searching all of
   // them at once flooded the isolate pool and froze slower devices.
   final _fetchGate = FetchGate(3);
@@ -83,13 +90,12 @@ class _MigrationScreenScreenState extends ConsumerState<MigrationScreen> {
             onPressed: () {
               Navigator.pop(context);
             },
-            onFieldSubmitted: (value) async {
+            onFieldSubmitted: (value) {
+              // Straight to the new query: the rows are keyed by it, so they
+              // all start over. A blank frame in between fell back to the
+              // series' own title, whose rows took the fetch slots and
+              // searched it once more before the new query had a turn.
               if (!(_query == _textEditingController.text)) {
-                setState(() {
-                  _query = "";
-                });
-                // Yield a frame so the empty state is rendered before re-querying
-                await WidgetsBinding.instance.endOfFrame;
                 setState(() {
                   _query = value;
                 });
@@ -106,9 +112,9 @@ class _MigrationScreenScreenState extends ConsumerState<MigrationScreen> {
           ),
         ],
       ),
-      body:
-          _query.isNotEmpty ||
-              (widget.manga.name != null && widget.manga.author != null)
+      // On the query the rows search, so a series with a title and no author
+      // (restored, or added from a tracker) no longer opens on a blank page.
+      body: query.isNotEmpty
           ? SuperListView.builder(
               padding: tvPageInsets,
               itemCount: sourceList.length,
@@ -361,6 +367,11 @@ class _MigrationMangaGlobalImageCardState
       url: widget.manga.link!,
       source: widget.source,
     );
+    // True while the migration runs. It rewrites the series in several
+    // transactions, and a second press landing between them ran it all
+    // again: every chapter was inserted twice and the extra pops took the
+    // pages under this one with them.
+    var busy = false;
     showDialog(
       context: context,
       builder: (ctx) => Consumer(
@@ -376,45 +387,75 @@ class _MigrationMangaGlobalImageCardState
               );
             }
           });
-          return ShioriDialog(
-            title: widget.trackSearch == null
-                ? l10n.migrate_confirm
-                : l10n.track_library_add_confirm,
-            content: switch (preview) {
-              AsyncData(value: final preview) => _chapterList(ctx, preview),
-              AsyncError(:final error) => ErrorState(
-                compact: true,
-                detail: error.toString(),
-                onRetry: () => ref.invalidate(detail),
-              ),
-              _ => const SizedBox(
-                height: 120,
-                child: Center(child: ShioriLoading.inline()),
-              ),
-            },
-            actions: [
-              ShioriButton.quiet(
-                label: l10n.cancel,
-                onPressed: () => Navigator.pop(ctx),
-              ),
-              ShioriButton(
-                label: widget.trackSearch == null ? l10n.migrate : l10n.add,
-                onPressed: switch (preview) {
-                  AsyncData(value: final preview) => () async {
-                    if (widget.trackSearch == null) {
-                      await _migrateManga(preview);
-                      if (ctx.mounted) {
-                        Navigator.pop(ctx);
-                        Navigator.pop(ctx);
-                      }
-                    } else {
-                      await _addTrackManga(context);
-                    }
-                  },
-                  _ => null,
+          return StatefulBuilder(
+            builder: (context, setState) => PopScope(
+              // A migration in progress finishes before the dialog goes.
+              canPop: !busy,
+              child: ShioriDialog(
+                title: widget.trackSearch == null
+                    ? l10n.migrate_confirm
+                    : l10n.track_library_add_confirm,
+                content: switch (preview) {
+                  AsyncData(value: final preview) => _chapterList(ctx, preview),
+                  AsyncError(:final error) => ErrorState(
+                    compact: true,
+                    detail: error.toString(),
+                    onRetry: () => ref.invalidate(detail),
+                  ),
+                  _ => const SizedBox(
+                    height: 120,
+                    child: Center(child: ShioriLoading.inline()),
+                  ),
                 },
+                actions: [
+                  ShioriButton.quiet(
+                    label: l10n.cancel,
+                    onPressed: busy ? null : () => Navigator.pop(ctx),
+                  ),
+                  if (busy)
+                    const Padding(
+                      padding: EdgeInsets.all(ShioriSpace.s8),
+                      child: ShioriLoading.inline(),
+                    )
+                  else
+                    ShioriButton(
+                      label: widget.trackSearch == null
+                          ? l10n.migrate
+                          : l10n.add,
+                      onPressed: switch (preview) {
+                        AsyncData(value: final preview)
+                            when widget.trackSearch != null =>
+                          () => _addTrackManga(context, preview),
+                        // Nothing to carry the progress over to: the old
+                        // chapters, with what was read and bookmarked, are
+                        // deleted first and only matching new ones get it
+                        // back, so all of it was lost.
+                        AsyncData(value: final preview)
+                            when preview.chapters?.isEmpty ?? true =>
+                          null,
+                        AsyncData(value: final preview) => () async {
+                          // Two presses can land before the rebuild that
+                          // takes the button away.
+                          if (busy) return;
+                          setState(() => busy = true);
+                          try {
+                            await _migrateManga(preview);
+                          } catch (e, stack) {
+                            toastError(e, stack: stack, source: 'migration');
+                            if (ctx.mounted) setState(() => busy = false);
+                            return;
+                          }
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                            Navigator.pop(ctx);
+                          }
+                        },
+                        _ => null,
+                      },
+                    ),
+                ],
               ),
-            ],
+            ),
           );
         },
       ),
@@ -423,7 +464,14 @@ class _MigrationMangaGlobalImageCardState
 
   Widget _chapterList(BuildContext ctx, MManga preview) {
     final l10n = l10nLocalizations(ctx)!;
-    if (preview.chapters == null) return Text(l10n.n_chapters(0));
+    if (preview.chapters?.isEmpty ?? true) {
+      // Says why Migrate is off; a tracked title is added without chapters.
+      return Text(
+        widget.trackSearch == null
+            ? l10n.migrate_no_chapters
+            : l10n.n_chapters(0),
+      );
+    }
     return SizedBox(
       height: ctx.height(0.5),
       width: ctx.width(1),
@@ -458,8 +506,11 @@ class _MigrationMangaGlobalImageCardState
     );
   }
 
-  Future<void> _addTrackManga(BuildContext context) async {
+  Future<void> _addTrackManga(BuildContext context, MManga preview) async {
     List<int> categoryIds = [];
+    // True while the title is added and matched on the tracker, a network
+    // call: a second OK in the meantime added the title a second time.
+    var adding = false;
     showDialog(
       context: context,
       builder: (context) {
@@ -527,47 +578,47 @@ class _MigrationMangaGlobalImageCardState
                 ),
                 ShioriButton(
                   label: l10n.ok,
-                  onPressed: () async {
-                    final model = widget.manga;
-                    final manga = Manga(
-                      name: model.name,
-                      artist: model.artist,
-                      author: model.author,
-                      description: model.description,
-                      imageUrl: model.imageUrl,
-                      link: model.link,
-                      genre: model.genre,
-                      status: model.status ?? Status.unknown,
-                      source: widget.source.name,
-                      lang: widget.source.lang,
-                      itemType: widget.oldManga.itemType,
-                      favorite: true,
-                      categories: categoryIds,
-                      dateAdded: DateTime.now().millisecondsSinceEpoch,
-                      updatedAt: DateTime.now().millisecondsSinceEpoch,
-                      sourceId: widget.source.id,
-                    );
-                    final mangaId = await mangaRepository.put(manga);
-                    if (mangaId != -1) {
-                      await ref
-                          .read(
-                            trackStateProvider(
-                              track: null,
-                              itemType: widget.oldManga.itemType,
-                              widgetRef: ref,
-                            ).notifier,
-                          )
-                          .setTrackSearch(
-                            widget.trackSearch!,
-                            mangaId,
-                            widget.trackSearch!.syncId!,
+                  onPressed: adding
+                      ? null
+                      : () async {
+                          if (adding) return;
+                          setState(() => adding = true);
+                          final mangaId = await addTrackedTitleToLibrary(
+                            result: widget.manga,
+                            preview: preview,
+                            source: widget.source,
+                            itemType: widget.oldManga.itemType,
+                            categories: categoryIds,
                           );
-                    }
-                    if (context.mounted) {
-                      Navigator.pop(context);
-                      Navigator.pop(context);
-                    }
-                  },
+                          try {
+                            await ref
+                                .read(
+                                  trackStateProvider(
+                                    track: null,
+                                    itemType: widget.oldManga.itemType,
+                                    widgetRef: ref,
+                                  ).notifier,
+                                )
+                                .setTrackSearch(
+                                  widget.trackSearch!,
+                                  mangaId,
+                                  widget.trackSearch!.syncId!,
+                                );
+                          } catch (e, stack) {
+                            // The title is in the library by now, and can be
+                            // matched again from its own page: left uncaught,
+                            // both dialogs stayed open with nothing said.
+                            toastError(
+                              e,
+                              stack: stack,
+                              source: 'tracker match',
+                            );
+                          }
+                          if (context.mounted) {
+                            Navigator.pop(context);
+                            Navigator.pop(context);
+                          }
+                        },
                 ),
               ],
             );
@@ -586,6 +637,64 @@ class _MigrationMangaGlobalImageCardState
       destinationSource: widget.source,
     );
   }
+}
+
+/// Puts [result], picked for a tracked entry, in the library and returns its
+/// id.
+///
+/// The fields come from its [preview] where the search result has none: a
+/// result rarely carries an author, some carry no genres, and the detail page
+/// failed on those nulls until the source was refreshed. A row the title
+/// already has, from Browse or an earlier add, is reused rather than doubled,
+/// since Browse and the global search match the older one.
+Future<int> addTrackedTitleToLibrary({
+  required MManga result,
+  required MManga preview,
+  required Source source,
+  required ItemType itemType,
+  required List<int> categories,
+}) async {
+  final name = (result.name ?? '').trim();
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final rows = await mangaRepository.findAllByLangNameSource(
+    source.lang,
+    name,
+    source.name,
+  );
+  for (final manga in rows) {
+    if (manga.sourceId != null && manga.sourceId != source.id) continue;
+    // Already in the library: it keeps its place and its categories.
+    if (!(manga.favorite ?? false)) manga.dateAdded = now;
+    manga
+      ..favorite = true
+      ..categories = {...?manga.categories, ...categories}.toList()
+      ..sourceId = source.id;
+    await mangaRepository.save(manga);
+    return manga.id!;
+  }
+  return mangaRepository.put(
+    Manga(
+      name: name,
+      artist: preview.artist.trimmedOrDefault(result.artist) ?? '',
+      author: preview.author.trimmedOrDefault(result.author) ?? '',
+      description:
+          preview.description.trimmedOrDefault(result.description) ?? '',
+      imageUrl: result.imageUrl ?? preview.imageUrl,
+      link: result.link,
+      genre: (preview.genre?.isNotEmpty ?? false)
+          ? preview.genre!
+          : result.genre ?? [],
+      status: preview.status ?? result.status ?? Status.unknown,
+      source: source.name,
+      lang: source.lang,
+      itemType: itemType,
+      favorite: true,
+      categories: categories,
+      dateAdded: now,
+      updatedAt: now,
+      sourceId: source.id,
+    ),
+  );
 }
 
 class SuperPrecalculationPolicy extends ExtentPrecalculationPolicy {

@@ -115,7 +115,9 @@ class ShioriCoverGrid extends StatelessWidget {
       const ShioriSkeleton.cover(),
       if (withTitles) ...[
         const SizedBox(height: ShioriSpace.s8),
-        const ShioriSkeleton.line(),
+        // The column's start alignment leaves a line without a width at
+        // zero; this one is the tile's full width.
+        const SizedBox(width: double.infinity, child: ShioriSkeleton.line()),
         const SizedBox(height: ShioriSpace.s4),
         const FractionallySizedBox(
           widthFactor: 0.6,

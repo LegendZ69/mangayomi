@@ -58,12 +58,18 @@ Future<Map<String, dynamic>?> _get(
       "did not answer within ${_kitsuTimeout.inSeconds}s",
       cooldown: const Duration(minutes: 2),
     );
+  } on DiscoveryUnavailable {
+    // Its own refusal above, already recorded with its reason.
+    rethrow;
   } on Exception catch (e) {
-    // Covers DNS failure, refused connection, TLS errors, etc.
-    throw ServiceAvailability.markDown(
+    // DNS failure, refused connection, TLS errors, a body that is not JSON:
+    // told, but not remembered, as Kitsu is not down because this device
+    // lost its connection (see isNetworkFailure).
+    throw DiscoveryUnavailable(
       DiscoveryService.kitsu,
-      "network failure: $e",
-      cooldown: const Duration(minutes: 2),
+      e is FormatException
+          ? "answered something that is not JSON"
+          : "network failure: $e",
     );
   } finally {
     client.close();

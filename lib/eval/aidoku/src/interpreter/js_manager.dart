@@ -94,7 +94,10 @@ class AidokuJsManager {
               error: 'JS runtime not available',
             );
           }
-          final res = await runtime.evaluateAsync(request.script);
+          final res = await _settle(
+            runtime,
+            await runtime.evaluateAsync(request.script),
+          );
           if (res.isError) {
             AidokuLogger.error(
               'AidokuJsManager',
@@ -270,6 +273,29 @@ class AidokuJsManager {
     }
   }
 
+  /// evaluateAsync only evaluates: a promise comes back as a Dart Future,
+  /// whose text is "Instance of 'Future<dynamic>'", and settles only while
+  /// the runtime's job queue is run. handlePromise runs it too, but never
+  /// stops when the promise rejects. A rejection or timeout throws, and is
+  /// answered as an error.
+  static Future<JsEvalResult> _settle(
+    JavascriptRuntime runtime,
+    JsEvalResult evaluated,
+  ) async {
+    final pending = evaluated.rawResult;
+    if (evaluated.isError || pending is! Future) return evaluated;
+    final pump = Timer.periodic(
+      const Duration(milliseconds: 20),
+      (_) => runtime.executePendingJob(),
+    );
+    try {
+      final value = await pending.timeout(const Duration(seconds: 30));
+      return JsEvalResult('$value', value);
+    } finally {
+      pump.cancel();
+    }
+  }
+
   void dispose() {
     for (final runtime in _contexts.values) {
       try {
@@ -298,6 +324,7 @@ class _AidokuWebviewContext {
   bool isLoaded = false;
 
   Future<void> load(String targetUrl, {Map<String, String>? headers}) async {
+    await _disposeWebView();
     url = targetUrl;
     isLoaded = false;
     loadCompleter = Completer<void>();
@@ -324,6 +351,9 @@ class _AidokuWebviewContext {
           }
         },
         onReceivedError: (c, request, error) {
+          // Android reports every failed image or script here too; only
+          // the page itself failing means it is done loading.
+          if (request.isForMainFrame == false) return;
           isLoaded = true;
           if (loadCompleter != null && !loadCompleter!.isCompleted) {
             loadCompleter!.complete();
@@ -342,6 +372,7 @@ class _AidokuWebviewContext {
   }
 
   Future<void> loadHtml(String htmlData, {String? baseUrlData}) async {
+    await _disposeWebView();
     html = htmlData;
     baseUrl = baseUrlData;
     isLoaded = false;
@@ -371,6 +402,9 @@ class _AidokuWebviewContext {
           }
         },
         onReceivedError: (c, request, error) {
+          // Android reports every failed image or script here too; only
+          // the page itself failing means it is done loading.
+          if (request.isForMainFrame == false) return;
           isLoaded = true;
           if (loadCompleter != null && !loadCompleter!.isCompleted) {
             loadCompleter!.complete();
@@ -409,7 +443,10 @@ class _AidokuWebviewContext {
       try {
         final res = await http.post(
           Uri.parse('http://localhost:$cfPort/evaluateJavascriptViaWebview'),
-          headers: {HttpHeaders.contentTypeHeader: 'application/json'},
+          headers: {
+            HttpHeaders.contentTypeHeader: 'application/json',
+            ...webviewBridgeHeaders(),
+          },
           body: jsonEncode({
             'url': url,
             'headers': <String, String>{},
@@ -440,7 +477,11 @@ class _AidokuWebviewContext {
     return null;
   }
 
-  Future<void> dispose() async {
+  Future<void> dispose() => _disposeWebView();
+
+  /// A second load into the same context replaces the webview, so the one
+  /// before it goes first: only the last would be disposed otherwise.
+  Future<void> _disposeWebView() async {
     try {
       await headlessWebView?.dispose();
     } catch (_) {}
