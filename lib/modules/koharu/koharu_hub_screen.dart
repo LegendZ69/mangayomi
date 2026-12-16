@@ -13,6 +13,7 @@ import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/services/koharu/koharu_models.dart';
 import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/services/koharu/koharu_sync_service.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
@@ -27,10 +28,12 @@ enum _KoharuHubFilter {
   linked,
 }
 
-/// Central hub for Better Koharu GCP projects:
+enum _KoharuHubSort { recent, nameAsc, nameDesc, pagesDesc, progressDesc }
+
+/// Central hub for Better Koharu projects:
 /// browse all `.khr` projects, track live translation & export status,
 /// direct-read translated pages, batch sync into Mangayomi's local library,
-/// import external Koharu exports, and jump between Mangayomi & Better Koharu GCP.
+/// import external Koharu exports, and jump between Mangayomi & Better Koharu.
 class KoharuHubScreen extends ConsumerStatefulWidget {
   const KoharuHubScreen({super.key, this.initialQuery});
 
@@ -43,6 +46,7 @@ class KoharuHubScreen extends ConsumerStatefulWidget {
 class _KoharuHubScreenState extends ConsumerState<KoharuHubScreen> {
   final _searchController = TextEditingController();
   _KoharuHubFilter _filter = _KoharuHubFilter.all;
+  _KoharuHubSort _sort = _KoharuHubSort.recent;
   bool _batchSyncing = false;
 
   @override
@@ -93,10 +97,10 @@ class _KoharuHubScreenState extends ConsumerState<KoharuHubScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Better Koharu GCP'),
+        title: const Text('Better Koharu'),
         actions: [
           IconButton(
-            tooltip: 'Open Better Koharu GCP',
+            tooltip: 'Open Better Koharu',
             icon: const Icon(Symbols.open_in_new_rounded),
             onPressed: () => bridge.launchBetterKoharu(settings),
           ),
@@ -172,7 +176,26 @@ class _KoharuHubScreenState extends ConsumerState<KoharuHubScreen> {
               _KoharuHubFilter.linked =>
                 (linkedByPath[proj.path]?.isNotEmpty ?? false),
             };
-          }).toList();
+          }).toList()
+            ..sort((a, b) {
+              final primary = switch (_sort) {
+                _KoharuHubSort.recent => b.lastModifiedMs.compareTo(
+                  a.lastModifiedMs,
+                ),
+                _KoharuHubSort.nameAsc => a.name.toLowerCase().compareTo(
+                  b.name.toLowerCase(),
+                ),
+                _KoharuHubSort.nameDesc => b.name.toLowerCase().compareTo(
+                  a.name.toLowerCase(),
+                ),
+                _KoharuHubSort.pagesDesc => b.pageCount.compareTo(a.pageCount),
+                _KoharuHubSort.progressDesc => b.translationProgress.compareTo(
+                  a.translationProgress,
+                ),
+              };
+              if (primary != 0) return primary;
+              return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+            });
 
           final unexportedTranslated = projects
               .where((p) => p.hasAnyTranslation && p.hasUnexportedChanges)
@@ -229,6 +252,25 @@ class _KoharuHubScreenState extends ConsumerState<KoharuHubScreen> {
                             : null,
                       ),
                     ),
+                  ),
+                  const SizedBox(width: ShioriSpace.s8),
+                  ShioriMenuButton(
+                    icon: Symbols.sort_rounded,
+                    tooltip: 'Sort projects',
+                    items: [
+                      for (final (mode, label) in const [
+                        (_KoharuHubSort.recent, 'Recently Modified'),
+                        (_KoharuHubSort.nameAsc, 'Name (A–Z)'),
+                        (_KoharuHubSort.nameDesc, 'Name (Z–A)'),
+                        (_KoharuHubSort.pagesDesc, 'Most Pages'),
+                        (_KoharuHubSort.progressDesc, 'Translation Progress'),
+                      ])
+                        ShioriMenuItem(
+                          label: label,
+                          checked: _sort == mode,
+                          onSelected: () => setState(() => _sort = mode),
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -294,8 +336,14 @@ class _KoharuHubScreenState extends ConsumerState<KoharuHubScreen> {
                             : null,
                       ),
                       onOpenManga: (manga) => _openMangaDetail(manga),
+                      onShowInLocalSource: () => openLocalSourceScreen(
+                        context,
+                        itemType: ItemType.manga,
+                        initialQuery: proj.name,
+                      ),
                       onReveal: () => revealInFileManager(proj.path),
                       onOpenKoharu: () => bridge.launchBetterKoharu(settings),
+                      onDelete: () => _deleteProject(proj, settings),
                     ),
                   ),
                 ),
@@ -423,6 +471,47 @@ class _KoharuHubScreenState extends ConsumerState<KoharuHubScreen> {
       if (mounted) setState(() => _batchSyncing = false);
     }
   }
+
+  Future<void> _deleteProject(
+    KoharuProjectInfo project,
+    KoharuSettings settings,
+  ) async {
+    final confirmed = await showShioriConfirm(
+      context,
+      title: 'Delete "${project.name}"?',
+      message:
+          'This will permanently delete "${project.name}.khr" in Better Koharu AND its matching local source in Mangayomi.',
+      confirmLabel: 'Delete',
+      cancelLabel: 'Cancel',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    final res = await deleteKoharuProjectAndLocalSource(
+      ref: ref,
+      project: project,
+      settings: settings,
+      alsoDeleteLocalSource: true,
+    );
+    if (res.koharuWasLocked) {
+      botToast(
+        res.error ?? 'Close this project in Better Koharu first.',
+        tone: ShioriToastTone.warning,
+        second: 4,
+      );
+      return;
+    }
+    if (res.error != null) {
+      botToast(res.error!, tone: ShioriToastTone.error, second: 4);
+      return;
+    }
+    botToast(
+      res.deletedLocalCount > 0
+          ? 'Deleted "${project.name}" from Better Koharu and Mangayomi Local Source'
+          : 'Deleted "${project.name}" from Better Koharu',
+      tone: ShioriToastTone.success,
+      second: 4,
+    );
+  }
 }
 
 class _StatusOverviewCard extends StatelessWidget {
@@ -493,7 +582,7 @@ class _StatusOverviewCard extends StatelessWidget {
                     Row(
                       children: [
                         Text(
-                          'Better Koharu GCP Bridge',
+                          'Better Koharu Bridge',
                           style: tokens.text.section.copyWith(color: c.fg),
                         ),
                         const SizedBox(width: ShioriSpace.s8),
@@ -580,8 +669,10 @@ class _KoharuProjectCard extends StatelessWidget {
     required this.onRead,
     required this.onSync,
     required this.onOpenManga,
+    required this.onShowInLocalSource,
     required this.onReveal,
     required this.onOpenKoharu,
+    required this.onDelete,
   });
 
   final KoharuProjectInfo project;
@@ -589,8 +680,10 @@ class _KoharuProjectCard extends StatelessWidget {
   final VoidCallback onRead;
   final VoidCallback onSync;
   final ValueChanged<Manga> onOpenManga;
+  final VoidCallback onShowInLocalSource;
   final VoidCallback onReveal;
   final VoidCallback onOpenKoharu;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -739,6 +832,11 @@ class _KoharuProjectCard extends StatelessWidget {
                       onPressed: onSync,
                     ),
                     ShioriButton.quiet(
+                      icon: Symbols.folder_special_rounded,
+                      label: 'Local Source',
+                      onPressed: onShowInLocalSource,
+                    ),
+                    ShioriButton.quiet(
                       icon: Symbols.open_in_new_rounded,
                       label: 'Koharu',
                       onPressed: onOpenKoharu,
@@ -747,6 +845,11 @@ class _KoharuProjectCard extends StatelessWidget {
                       icon: Symbols.folder_open_rounded,
                       label: 'Reveal',
                       onPressed: onReveal,
+                    ),
+                    ShioriButton.quiet(
+                      icon: Symbols.delete_rounded,
+                      label: 'Delete',
+                      onPressed: onDelete,
                     ),
                   ],
                 ),

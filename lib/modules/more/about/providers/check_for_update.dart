@@ -1,14 +1,18 @@
 import 'dart:developer';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/services/app_update/desktop_app_updater.dart';
 import 'package:mangayomi/services/app_update/github_update_service.dart';
+import 'package:mangayomi/services/app_update/resumable_download.dart';
 import 'package:mangayomi/services/fetch_sources_list.dart';
 import 'package:mangayomi/utils/app_build_info.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 export 'package:mangayomi/services/app_update/desktop_app_updater.dart'
@@ -276,11 +280,24 @@ Future<UpdateInfo?> _getUpdateIfAvailable({
   );
 
   final includePreReleases = targetChannel != AppUpdateChannel.releases;
-  final latestRelease = await GitHubUpdateService.fetchLatestRelease(
-    targetRepo,
-    includePreReleases: includePreReleases,
-    client: client,
-  );
+  final List<UpdateInfo> recentReleases;
+  final UpdateInfo? latestRelease;
+  if (includePreReleases) {
+    recentReleases = await GitHubUpdateService.fetchReleases(
+      targetRepo,
+      perPage: 10,
+      client: client,
+    );
+    latestRelease = _pickLatestVersionedRelease(recentReleases);
+  } else {
+    final single = await GitHubUpdateService.fetchLatestRelease(
+      targetRepo,
+      includePreReleases: false,
+      client: client,
+    );
+    recentReleases = single == null ? const [] : [single];
+    latestRelease = single;
+  }
 
   final hasNewerRelease =
       latestRelease != null &&
@@ -288,18 +305,22 @@ Future<UpdateInfo?> _getUpdateIfAvailable({
       hasPlatformAssets(latestRelease.assets, isTvMode: isTv);
 
   if (hasNewerRelease) {
-    return latestRelease.copyWith(
+    final found = latestRelease.copyWith(
       repository: targetRepo.slug,
       branch: targetRepo.branch,
       currentCommitSha: currentCommit,
     );
+    if (client == null) {
+      _prefetchDesktopUpdateInBackground(found);
+    }
+    return found;
   }
 
   if (targetChannel != AppUpdateChannel.latestCommit) {
     return null;
   }
 
-  return _checkLatestCommitUpdate(
+  final commitUpdate = await _checkLatestCommitUpdate(
     repo: targetRepo,
     currentVersion: info.version,
     currentCommitSha: currentCommit,
@@ -312,8 +333,66 @@ Future<UpdateInfo?> _getUpdateIfAvailable({
             hasPlatformAssets(latestRelease.assets, isTvMode: isTv))
         ? latestRelease
         : null,
+    recentReleases: recentReleases,
     client: client,
   );
+  if (commitUpdate != null && client == null) {
+    _prefetchDesktopUpdateInBackground(commitUpdate);
+  }
+  return commitUpdate;
+}
+
+final RegExp _semverStartPattern = RegExp(r'^\d+\.\d+');
+
+UpdateInfo? _pickLatestVersionedRelease(List<UpdateInfo> releases) {
+  for (final release in releases) {
+    if (_semverStartPattern.hasMatch(release.version)) {
+      return release;
+    }
+  }
+  return releases.firstOrNull;
+}
+
+List<UpdateAsset> _findMatchingPrebuiltAssets(
+  String targetCommitSha,
+  List<UpdateInfo> releases,
+  UpdateInfo? latestRelease,
+) {
+  final candidates = <UpdateInfo>[...releases, ?latestRelease];
+  for (final release in candidates) {
+    if (release.commitSha != null &&
+        _sameSha(release.commitSha!, targetCommitSha) &&
+        hasPlatformAssets(release.assets, isTvMode: isTv)) {
+      return release.assets;
+    }
+  }
+  return const <UpdateAsset>[];
+}
+
+/// Silently pre-downloads an installable desktop update package in the
+/// background so clicking "Update" swaps and restarts almost instantaneously.
+void _prefetchDesktopUpdateInBackground(UpdateInfo update) {
+  if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+  if (!(Platform.isMacOS || Platform.isWindows || Platform.isLinux)) return;
+  final selection = pickDesktopAsset(update.assets);
+  if (selection == null || !selection.replacesAndRestarts) return;
+  final uri = Uri.tryParse(selection.asset.url);
+  if (uri == null) return;
+  final fileName = selection.asset.fileName.isNotEmpty
+      ? selection.asset.fileName
+      : 'Mangayomi-update';
+  getTemporaryDirectory().then((tmpDir) {
+    final workDirName = DesktopUpdatePrefetcher.workDirName(
+      version: update.version,
+      commitSha: update.commitSha,
+    );
+    final file = File(p.join(tmpDir.path, 'mangayomi_update', workDirName, fileName));
+    DesktopUpdatePrefetcher.startBackground(
+      url: uri,
+      file: file,
+      expectedSize: selection.asset.size,
+    );
+  }).catchError((_) {});
 }
 
 Future<UpdateInfo?> _checkLatestCommitUpdate({
@@ -323,6 +402,7 @@ Future<UpdateInfo?> _checkLatestCommitUpdate({
   required String? dismissedCommitSha,
   required bool isStartupAutoCheck,
   UpdateInfo? latestRelease,
+  List<UpdateInfo> recentReleases = const [],
   http.Client? client,
 }) async {
   final latestCommit = await GitHubUpdateService.fetchLatestCommit(
@@ -360,13 +440,11 @@ Future<UpdateInfo?> _checkLatestCommitUpdate({
       headSha: latestCommit.sha,
       client: client,
     );
-    final matchingAssets =
-        (latestRelease != null &&
-            latestRelease.commitSha != null &&
-            _sameSha(latestRelease.commitSha!, latestCommit.sha) &&
-            hasPlatformAssets(latestRelease.assets, isTvMode: isTv))
-        ? latestRelease.assets
-        : const <UpdateAsset>[];
+    final matchingAssets = _findMatchingPrebuiltAssets(
+      latestCommit.sha,
+      recentReleases,
+      latestRelease,
+    );
     return UpdateInfo(
       version: currentVersion,
       notes: '',
@@ -403,13 +481,11 @@ Future<UpdateInfo?> _checkLatestCommitUpdate({
     headSha: latestCommit.sha,
     client: client,
   );
-  final matchingAssets =
-      (latestRelease != null &&
-          latestRelease.commitSha != null &&
-          _sameSha(latestRelease.commitSha!, latestCommit.sha) &&
-          hasPlatformAssets(latestRelease.assets, isTvMode: isTv))
-      ? latestRelease.assets
-      : const <UpdateAsset>[];
+  final matchingAssets = _findMatchingPrebuiltAssets(
+    latestCommit.sha,
+    recentReleases,
+    latestRelease,
+  );
   return UpdateInfo(
     version: currentVersion,
     notes: '',
@@ -542,11 +618,12 @@ Future<UpdateInfo?> performManualCommitCheck({
     settingsCommitSha: settings?.installedCommitSha,
     settingsCommitVersion: settings?.installedCommitVersion,
   );
-  final latestRelease = await GitHubUpdateService.fetchLatestRelease(
+  final recentReleases = await GitHubUpdateService.fetchReleases(
     targetRepo,
-    includePreReleases: true,
+    perPage: 10,
     client: client,
   );
+  final latestRelease = _pickLatestVersionedRelease(recentReleases);
   final installableRelease =
       (latestRelease != null &&
           compareVersions(info.version, latestRelease.version) < 0 &&
@@ -558,13 +635,18 @@ Future<UpdateInfo?> performManualCommitCheck({
         )
       : null;
 
-  return _checkLatestCommitUpdate(
+  final commitUpdate = await _checkLatestCommitUpdate(
     repo: targetRepo,
     currentVersion: info.version,
     currentCommitSha: currentCommit,
     dismissedCommitSha: null,
     isStartupAutoCheck: false,
     latestRelease: installableRelease,
+    recentReleases: recentReleases,
     client: client,
   );
+  if (commitUpdate != null && client == null) {
+    _prefetchDesktopUpdateInBackground(commitUpdate);
+  }
+  return commitUpdate;
 }

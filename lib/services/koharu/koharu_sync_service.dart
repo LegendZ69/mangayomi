@@ -247,7 +247,7 @@ class KoharuSyncService {
     );
   }
 
-  /// Imports CBZ/ZIP archives or image folders exported from Better Koharu GCP
+  /// Imports CBZ/ZIP archives or image folders exported from Better Koharu
   /// (e.g. from `watchedExportDirectory` or a user-selected directory/file)
   /// into Mangayomi's configured translated local folder and refreshes the local library.
   Future<KoharuWatchedImportResult> importExportsFromPath({

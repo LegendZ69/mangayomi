@@ -11,7 +11,7 @@ import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shiori/shiori.dart';
 
-/// Settings screen for Better Koharu GCP cross-functionality:
+/// Settings screen for Better Koharu cross-functionality:
 /// paths, translated output destination, CBZ vs folder export, watched exports,
 /// library badges, live disk watching, and manual manga <-> project links.
 class KoharuSettingsScreen extends ConsumerWidget {
@@ -24,7 +24,7 @@ class KoharuSettingsScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Better Koharu GCP'),
+        title: const Text('Better Koharu'),
         actions: [
           TextButton.icon(
             icon: const Icon(Symbols.translate_rounded, size: 18),
@@ -44,7 +44,7 @@ class KoharuSettingsScreen extends ConsumerWidget {
                 title: 'General',
                 children: [
                   ShioriSwitchRow(
-                    title: 'Enable Better Koharu GCP integration',
+                    title: 'Enable Better Koharu integration',
                     subtitle:
                         'Show Koharu actions, direct reading, and project syncing across Mangayomi.',
                     value: settings.enabled,
@@ -71,9 +71,9 @@ class KoharuSettingsScreen extends ConsumerWidget {
                     ),
                   ),
                   ShioriSwitchRow(
-                    title: 'Open Better Koharu GCP after sending',
+                    title: 'Open Better Koharu after sending',
                     subtitle:
-                        'Focus or launch Better Koharu GCP.app automatically after creating/appending a project.',
+                        'Focus or launch Better Koharu.app automatically after creating/appending a project.',
                     value: settings.autoOpenKoharuOnSend,
                     onChanged: (v) => notifier.updateSettings(
                       (s) => s.copyWith(autoOpenKoharuOnSend: v),
@@ -201,15 +201,15 @@ class KoharuSettingsScreen extends ConsumerWidget {
                 ],
               ),
               ShioriSettingsGroup(
-                title: 'Better Koharu GCP Paths',
+                title: 'Better Koharu Paths',
                 children: [
                   ShioriSettingRow(
                     icon: Symbols.apps_rounded,
-                    title: 'Better Koharu GCP app path',
+                    title: 'Better Koharu app path',
                     subtitle: settings.resolvedKoharuAppPath,
                     onTap: () => _editTextSetting(
                       context,
-                      title: 'Better Koharu GCP App Path',
+                      title: 'Better Koharu App Path',
                       initialValue: settings.resolvedKoharuAppPath,
                       onSave: (val) => notifier.updateSettings(
                         (s) => s.copyWith(koharuAppPath: val.trim()),

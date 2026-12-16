@@ -356,7 +356,7 @@ fn is_busy_error(err: &rusqlite::Error) -> bool {
     )
 }
 
-/// Checks whether another process (e.g. Better Koharu GCP) currently holds an
+/// Checks whether another process (e.g. Better Koharu) currently holds an
 /// exclusive SQLite lock on `path` without creating `-shm` or `-wal` files.
 pub(crate) fn is_khr_locked(path: &Path) -> bool {
     let Ok(conn) = Connection::open_with_flags(
@@ -2006,7 +2006,7 @@ pub(crate) fn create_or_append_khr_project(req: &KoharuWriteRequest) -> Result<K
         conn.busy_timeout(Duration::ZERO)?;
         let map_lock = |err: rusqlite::Error| -> anyhow::Error {
             if is_busy_error(&err) {
-                anyhow!("PROJECT_LOCKED: This project is currently open in Better Koharu GCP. Close it in Koharu or create a new project.")
+                anyhow!("PROJECT_LOCKED: This project is currently open in Better Koharu. Close it in Koharu or create a new project.")
             } else {
                 err.into()
             }
@@ -2270,7 +2270,7 @@ mod tests {
     #[test]
     fn inspect_real_khr_project_if_present() {
         let proj = PathBuf::from(
-            "/Users/me/Library/Application Support/Koharu.Better.GCP/projects/Uramichi Fudousan.khr",
+            "/Users/me/Library/Application Support/Koharu.Better/projects/Uramichi Fudousan.khr",
         );
         if !proj.is_file() {
             return;

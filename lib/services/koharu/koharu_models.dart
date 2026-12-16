@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Where translated outputs synced from Better Koharu GCP are placed in Mangayomi.
+/// Where translated outputs synced from Better Koharu are placed in Mangayomi.
 enum KoharuOutputDestination {
   /// A dedicated named local folder (default: `Koharu Translated`),
   /// automatically registered in Mangayomi's local library folders.
@@ -18,11 +18,11 @@ enum KoharuOutputDestination {
 
 enum KoharuExportImageFormat { png, jpeg, webp }
 
-/// Persistent user configuration for Better Koharu GCP integration.
+/// Persistent user configuration for Better Koharu integration.
 class KoharuSettings {
   const KoharuSettings({
     this.enabled = true,
-    this.koharuAppPath = '/Applications/Better Koharu GCP.app',
+    this.koharuAppPath = '/Applications/Better Koharu.app',
     this.projectsDirectory = '',
     this.appSupportDirectory = '',
     this.configTomlPath = '',
@@ -142,16 +142,30 @@ class KoharuSettings {
     if (File(upstream).existsSync()) {
       return upstream;
     }
-    final legacy = p.join(_homeDir, '.better-koharu-gcp', 'config.toml');
-    if (File(legacy).existsSync()) {
-      return legacy;
+    final legacyBetter = p.join(_homeDir, '.better-koharu', 'config.toml');
+    if (File(legacyBetter).existsSync()) {
+      return legacyBetter;
+    }
+    final legacyGcp = p.join(_homeDir, '.better-koharu-gcp', 'config.toml');
+    if (File(legacyGcp).existsSync()) {
+      return legacyGcp;
     }
     return upstream;
   }
 
-  String get resolvedKoharuAppPath => koharuAppPath.trim().isNotEmpty
-      ? koharuAppPath.trim()
-      : '/Applications/Better Koharu GCP.app';
+  String get resolvedKoharuAppPath {
+    final trimmed = koharuAppPath.trim();
+    if (trimmed.isEmpty) {
+      return '/Applications/Better Koharu.app';
+    }
+    if (Platform.isMacOS &&
+        trimmed == '/Applications/Better Koharu GCP.app' &&
+        !Directory(trimmed).existsSync() &&
+        Directory('/Applications/Better Koharu.app').existsSync()) {
+      return '/Applications/Better Koharu.app';
+    }
+    return trimmed;
+  }
 
   KoharuSettings copyWith({
     bool? enabled,
@@ -235,7 +249,7 @@ class KoharuSettings {
       enabled: json['enabled'] as bool? ?? true,
       koharuAppPath:
           json['koharuAppPath'] as String? ??
-          '/Applications/Better Koharu GCP.app',
+          '/Applications/Better Koharu.app',
       projectsDirectory: json['projectsDirectory'] as String? ?? '',
       appSupportDirectory: json['appSupportDirectory'] as String? ?? '',
       configTomlPath: json['configTomlPath'] as String? ?? '',
@@ -398,7 +412,7 @@ class KoharuPageOverview {
   }
 }
 
-/// Complete live status of a `.khr` project enriched with Better Koharu GCP metadata.
+/// Complete live status of a `.khr` project enriched with Better Koharu metadata.
 class KoharuProjectInfo {
   const KoharuProjectInfo({
     required this.name,
@@ -423,6 +437,7 @@ class KoharuProjectInfo {
     this.exportRecord,
     this.lastRun,
     this.lastPageId,
+    this.lastPagesModifiedMs,
     this.runSettings,
   });
 
@@ -448,6 +463,7 @@ class KoharuProjectInfo {
   final KoharuExportRecord? exportRecord;
   final KoharuLastRunRecord? lastRun;
   final String? lastPageId;
+  final int? lastPagesModifiedMs;
   final KoharuRunSettingsRecord? runSettings;
 
   DateTime get lastModified =>
@@ -527,6 +543,7 @@ class KoharuProjectInfo {
       exportRecord: exportRecord,
       lastRun: lastRun,
       lastPageId: lastPageId,
+      lastPagesModifiedMs: lastPagesModifiedMs,
       runSettings: runSettings,
     );
   }
@@ -535,6 +552,7 @@ class KoharuProjectInfo {
     KoharuExportRecord? exportRecord,
     KoharuLastRunRecord? lastRun,
     String? lastPageId,
+    int? lastPagesModifiedMs,
     KoharuRunSettingsRecord? runSettings,
   }) {
     return KoharuProjectInfo(
@@ -560,6 +578,7 @@ class KoharuProjectInfo {
       exportRecord: exportRecord ?? this.exportRecord,
       lastRun: lastRun ?? this.lastRun,
       lastPageId: lastPageId ?? this.lastPageId,
+      lastPagesModifiedMs: lastPagesModifiedMs ?? this.lastPagesModifiedMs,
       runSettings: runSettings ?? this.runSettings,
     );
   }

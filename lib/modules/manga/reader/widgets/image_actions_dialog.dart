@@ -96,7 +96,7 @@ class _ImageActionsSheet extends ConsumerWidget {
                 width: double.infinity,
                 child: ShioriButton.secondary(
                   icon: Symbols.translate_rounded,
-                  label: 'Send Page to Better Koharu GCP',
+                  label: 'Send Page to Better Koharu',
                   onPressed: () async {
                     Navigator.pop(context);
                     await sendSingleReaderPageToKoharu(

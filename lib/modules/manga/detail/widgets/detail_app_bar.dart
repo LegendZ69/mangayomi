@@ -290,10 +290,15 @@ class DetailAppBar extends ConsumerWidget implements PreferredSizeWidget {
                         icon: Symbols.folder_open_rounded,
                         onSelected: () => onOverflowAction(8),
                       ),
+                    ShioriMenuItem(
+                      label: 'Show in Local Source',
+                      icon: Symbols.folder_special_rounded,
+                      onSelected: () => onOverflowAction(12),
+                    ),
                     if (koharuEnabled) ...[
                       null,
                       ShioriMenuItem(
-                        label: 'Send to Better Koharu GCP',
+                        label: 'Send to Better Koharu',
                         icon: Symbols.translate_rounded,
                         onSelected: () => onOverflowAction(9),
                       ),

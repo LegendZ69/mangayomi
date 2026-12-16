@@ -142,7 +142,7 @@ class MoreScreenState extends ConsumerState<MoreScreen> {
                       return ListTileWidget(
                         onTap: () => context.push('/koharu'),
                         icon: Symbols.translate_rounded,
-                        title: 'Better Koharu GCP',
+                        title: 'Better Koharu',
                         subtitle: subtitle,
                       );
                     },

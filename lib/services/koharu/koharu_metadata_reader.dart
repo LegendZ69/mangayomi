@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:mangayomi/services/koharu/koharu_models.dart';
 import 'package:path/path.dart' as p;
 
-/// Reads Better Koharu GCP's App Support JSON trackers (`exports.json`,
+/// Reads Better Koharu's App Support JSON trackers (`exports.json`,
 /// `last-runs.json`, `last-pages.json`, `run-settings.json`) and
 /// `~/.koharu/config.toml`.
 class KoharuMetadataReader {
@@ -15,9 +15,15 @@ class KoharuMetadataReader {
     final lastRuns = await _readLastRuns(
       p.join(appSupportDir, 'last-runs.json'),
     );
-    final lastPages = await _readLastPages(
-      p.join(appSupportDir, 'last-pages.json'),
-    );
+    final lastPagesPath = p.join(appSupportDir, 'last-pages.json');
+    final lastPages = await _readLastPages(lastPagesPath);
+    int? lastPagesModifiedMs;
+    try {
+      final f = File(lastPagesPath);
+      if (await f.exists()) {
+        lastPagesModifiedMs = (await f.stat()).modified.millisecondsSinceEpoch;
+      }
+    } catch (_) {}
     final runSettings = await _readRunSettings(
       p.join(appSupportDir, 'run-settings.json'),
     );
@@ -25,8 +31,64 @@ class KoharuMetadataReader {
       exports: exports,
       lastRuns: lastRuns,
       lastPages: lastPages,
+      lastPagesModifiedMs: lastPagesModifiedMs,
       runSettings: runSettings,
     );
+  }
+
+  /// Atomically persists [pageId] as the last viewed page for [projectPath] in
+  /// Koharu's `<appSupportDir>/last-pages.json` so Better Koharu resumes there too.
+  Future<void> writeLastPage(
+    String appSupportDir,
+    String projectPath,
+    String pageId,
+  ) async {
+    try {
+      final trackerPath = p.join(appSupportDir, 'last-pages.json');
+      final existing = await _readJsonObject(trackerPath);
+      final normalized = _normalizeKey(projectPath);
+      final updated = <String, dynamic>{...existing};
+      if (updated[normalized] == pageId) return;
+      updated[normalized] = pageId;
+      final file = File(trackerPath);
+      await file.parent.create(recursive: true);
+      final tmp = File('$trackerPath.tmp');
+      await tmp.writeAsString(jsonEncode(updated), flush: true);
+      await tmp.rename(trackerPath);
+    } catch (_) {
+      // Best-effort cross-app sync; never block reading on IO errors.
+    }
+  }
+
+  /// Removes [projectPath] from Koharu's `last-pages.json` when deleted.
+  Future<void> removeLastPage(String appSupportDir, String projectPath) async {
+    try {
+      final trackerPath = p.join(appSupportDir, 'last-pages.json');
+      final existing = await _readJsonObject(trackerPath);
+      if (existing.isEmpty) return;
+      final normalized = _normalizeKey(projectPath);
+      final targetStem = KoharuAppSupportSnapshot._foldFileName(
+        p.basenameWithoutExtension(projectPath),
+      );
+      final updated = <String, dynamic>{};
+      var changed = false;
+      for (final entry in existing.entries) {
+        final keyNorm = _normalizeKey(entry.key);
+        final keyStem = KoharuAppSupportSnapshot._foldFileName(
+          p.basenameWithoutExtension(entry.key),
+        );
+        if (keyNorm == normalized ||
+            (keyStem == targetStem && entry.key.toLowerCase().endsWith('.khr'))) {
+          changed = true;
+          continue;
+        }
+        updated[entry.key] = entry.value;
+      }
+      if (!changed) return;
+      final tmp = File('$trackerPath.tmp');
+      await tmp.writeAsString(jsonEncode(updated), flush: true);
+      await tmp.rename(trackerPath);
+    } catch (_) {}
   }
 
   Future<Map<String, KoharuExportRecord>> _readExports(String path) async {
@@ -304,12 +366,14 @@ class KoharuAppSupportSnapshot {
     this.exports = const {},
     this.lastRuns = const {},
     this.lastPages = const {},
+    this.lastPagesModifiedMs,
     this.runSettings = const {},
   });
 
   final Map<String, KoharuExportRecord> exports;
   final Map<String, KoharuLastRunRecord> lastRuns;
   final Map<String, String> lastPages;
+  final int? lastPagesModifiedMs;
   final Map<String, KoharuRunSettingsRecord> runSettings;
 
   KoharuProjectInfo enrich(KoharuProjectInfo project) {
@@ -326,6 +390,7 @@ class KoharuAppSupportSnapshot {
       exportRecord: exportRec,
       lastRun: lastRun,
       lastPageId: lastPage,
+      lastPagesModifiedMs: lastPagesModifiedMs,
       runSettings: runSett,
     );
   }

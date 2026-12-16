@@ -1,4 +1,4 @@
-//! C-ABI FFI surface for Better Koharu GCP `.khr` project integration.
+//! C-ABI FFI surface for Better Koharu `.khr` project integration.
 //!
 //! Exposed directly from `rust_lib_mangayomi` so Dart can call these via `dart:ffi`
 //! without needing `flutter_rust_bridge_codegen` regeneration.
@@ -96,7 +96,7 @@ pub extern "C" fn koharu_probe_locks(dir_path: *const c_char) -> *mut c_char {
     }
 }
 
-/// Scans a Koharu projects directory (e.g. `~/Library/Application Support/Koharu.Better.GCP/projects`) and returns JSON array of summaries.
+/// Scans a Koharu projects directory (e.g. `~/Library/Application Support/Koharu.Better/projects`) and returns JSON array of summaries.
 #[no_mangle]
 pub extern "C" fn koharu_scan_projects(dir_path: *const c_char) -> *mut c_char {
     match catch_unwind(|| {

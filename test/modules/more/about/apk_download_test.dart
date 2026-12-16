@@ -142,6 +142,102 @@ void main() {
     expect(await download.part.exists(), isFalse);
     expect(await file.exists(), isFalse);
   });
+
+  test('uses parallel Range workers when server advertises Accept-Ranges', () async {
+    final body = _apk(256 * 1024);
+    final seenRanges = <String?>[];
+    final client = MockClient.streaming((request, _) async {
+      final range = request.headers['range'];
+      seenRanges.add(range);
+      if (range == null) {
+        return http.StreamedResponse(
+          Stream.fromIterable([
+            body.sublist(0, 128 * 1024),
+            body.sublist(128 * 1024),
+          ]),
+          200,
+          contentLength: body.length,
+          headers: {'accept-ranges': 'bytes'},
+        );
+      }
+      final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range)!;
+      final start = int.parse(match.group(1)!);
+      final end = int.parse(match.group(2)!);
+      final slice = body.sublist(start, end + 1);
+      return http.StreamedResponse(
+        Stream.value(slice),
+        206,
+        contentLength: slice.length,
+        headers: {'content-range': 'bytes $start-$end/${body.length}'},
+      );
+    });
+
+    final download = ResumableFileDownload(
+      client: client,
+      url: _url,
+      file: file,
+      maxConcurrency: 4,
+      minParallelBytes: 64 * 1024,
+    );
+    var lastReceived = 0;
+    var lastTotal = 0;
+    expect(
+      await download.run((received, total) {
+        lastReceived = received;
+        lastTotal = total;
+      }),
+      isTrue,
+    );
+    expect(seenRanges.length, greaterThanOrEqualTo(3));
+    expect(seenRanges.first, isNull);
+    expect(seenRanges.skip(1), everyElement(startsWith('bytes=')));
+    expect(lastReceived, body.length);
+    expect(lastTotal, body.length);
+    expect(await file.readAsBytes(), body);
+    expect(await download.part.exists(), isFalse);
+
+    // Verified marker allows instant reuse without an extra HEAD request.
+    var headCalled = false;
+    final reuseClient = MockClient((_) async {
+      headCalled = true;
+      return http.Response('', 200);
+    });
+    expect(
+      await ResumableFileDownload.reuseExistingFile(
+        client: reuseClient,
+        url: _url,
+        file: file,
+        expectedSize: body.length,
+      ),
+      isTrue,
+    );
+    expect(headCalled, isFalse);
+  });
+
+  test('falls back cleanly when server ignores Range despite Accept-Ranges header', () async {
+    final body = _apk(128 * 1024);
+    final client = MockClient.streaming((request, _) async {
+      return http.StreamedResponse(
+        Stream.fromIterable([
+          body.sublist(0, 64 * 1024),
+          body.sublist(64 * 1024),
+        ]),
+        200,
+        contentLength: body.length,
+        headers: {'accept-ranges': 'bytes'},
+      );
+    });
+
+    final download = ResumableFileDownload(
+      client: client,
+      url: _url,
+      file: file,
+      maxConcurrency: 4,
+      minParallelBytes: 64 * 1024,
+    );
+    expect(await download.run((_, _) {}), isTrue);
+    expect(await file.readAsBytes(), body);
+  });
 }
 
 Stream<List<int>> _dropsAfter(List<int> bytes) async* {

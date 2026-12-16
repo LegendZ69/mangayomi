@@ -15,6 +15,7 @@ import 'package:mangayomi/services/koharu/koharu_models.dart';
 import 'package:mangayomi/services/koharu/koharu_native_reader_service.dart';
 import 'package:mangayomi/services/koharu/koharu_providers.dart';
 import 'package:mangayomi/services/koharu/koharu_sync_service.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,11 +35,17 @@ Future<void> openKoharuInNativeReader({
 }) async {
   final native = ref.read(koharuNativeBridgeProvider);
   final readerService = ref.read(koharuNativeReaderServiceProvider);
+  final settings = await ref.read(koharuSettingsProvider.future);
+  final metaReader = ref.read(koharuMetadataReaderProvider);
   final appConfig = await ref.read(koharuAppConfigProvider.future);
 
   KoharuProjectInfo latest;
   try {
-    latest = await native.inspectProject(project.path);
+    final inspected = await native.inspectProject(project.path);
+    final appSupport = await metaReader.readAppSupport(
+      settings.resolvedAppSupportDirectory,
+    );
+    latest = appSupport.enrich(inspected);
   } catch (e) {
     botToast(
       'Could not open Koharu project: $e',
@@ -155,7 +162,7 @@ Future<void> openKoharuInNativeReader({
   }
 }
 
-/// Prompts the user to send [chapters] of [manga] to Better Koharu GCP as a new or appended `.khr` project.
+/// Prompts the user to send [chapters] of [manga] to Better Koharu as a new or appended `.khr` project.
 Future<void> showSendChaptersToKoharuDialog({
   required BuildContext context,
   required WidgetRef ref,
@@ -215,7 +222,7 @@ Future<void> showSendChaptersToKoharuDialog({
             .firstOrNull;
 
         return ShioriDialog(
-          title: 'Send to Better Koharu GCP',
+          title: 'Send to Better Koharu',
           content: SizedBox(
             width: 460,
             child: Column(
@@ -292,7 +299,7 @@ Future<void> showSendChaptersToKoharuDialog({
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  title: const Text('Open Better Koharu GCP after sending'),
+                  title: const Text('Open Better Koharu after sending'),
                   value: openKoharuAfter,
                   onChanged: (v) => setState(() => openKoharuAfter = v ?? true),
                 ),
@@ -412,7 +419,7 @@ Future<void> _executeSendChapters({
         builder: (ctx) => ShioriDialog(
           title: 'Project Open in Koharu',
           content: Text(
-            '"$projectName.khr" is currently open in Better Koharu GCP and locked for writing.\n\n'
+            '"$projectName.khr" is currently open in Better Koharu and locked for writing.\n\n'
             'Would you like to save these pages into a new project "$newCopyName.khr" instead?',
           ),
           actions: [
@@ -456,7 +463,7 @@ Future<void> _executeSendChapters({
   }
 }
 
-/// Sends a single reader page image directly to Better Koharu GCP (works for both local and online pages!).
+/// Sends a single reader page image directly to Better Koharu (works for both local and online pages!).
 Future<void> sendSingleReaderPageToKoharu({
   required BuildContext context,
   required WidgetRef ref,
@@ -872,6 +879,15 @@ class KoharuDetailStatusBanner extends ConsumerWidget {
                     ref: ref,
                     project: project,
                     linkedManga: manga,
+                  ),
+                ),
+                ShioriButton.quiet(
+                  icon: Symbols.folder_special_rounded,
+                  label: 'Show in Local Source',
+                  onPressed: () => openLocalSourceScreen(
+                    context,
+                    itemType: manga.itemType,
+                    initialQuery: project.name,
                   ),
                 ),
                 ShioriButton.quiet(

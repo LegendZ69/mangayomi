@@ -16,10 +16,20 @@ class ChapterQuickFilters extends ConsumerWidget {
     super.key,
     required this.manga,
     required this.onMore,
+    this.localChapterCount = 0,
+    this.localFilterState = 0,
+    this.onCycleLocalFilter,
+    this.searchOpen = false,
+    this.onToggleSearch,
   });
 
   final Manga manga;
   final VoidCallback onMore;
+  final int localChapterCount;
+  final int localFilterState;
+  final VoidCallback? onCycleLocalFilter;
+  final bool searchOpen;
+  final VoidCallback? onToggleSearch;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -48,6 +58,13 @@ class ChapterQuickFilters extends ConsumerWidget {
           ref.watch(downloaded),
           () => ref.read(downloaded.notifier).update(),
         ),
+      if (!local && localChapterCount > 0 && onCycleLocalFilter != null)
+        (
+          l10n.local_source,
+          localChapterCount,
+          localFilterState,
+          onCycleLocalFilter!,
+        ),
       (
         l10n.bookmarked,
         chapters.where((c) => c.isBookmarked ?? false).length,
@@ -62,6 +79,20 @@ class ChapterQuickFilters extends ConsumerWidget {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: ShioriSpace.s16),
         children: [
+          if (onToggleSearch != null)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: ShioriSpace.s8),
+              child: FilterChip(
+                selected: searchOpen,
+                showCheckmark: false,
+                avatar: Icon(
+                  Symbols.search_rounded,
+                  color: searchOpen ? c.accentInk : null,
+                ),
+                label: Text(l10n.search),
+                onSelected: (_) => onToggleSearch!(),
+              ),
+            ),
           for (final (label, count, state, cycle) in chips)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: ShioriSpace.s8),

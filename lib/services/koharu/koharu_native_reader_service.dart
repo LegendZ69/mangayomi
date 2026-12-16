@@ -278,15 +278,19 @@ class KoharuNativeReaderService {
 
         manga.chapters.loadSync();
         Chapter? chapter = manga.chapters.firstOrNull;
+        final koharuPageOneBased = project.lastPageId != null
+            ? project.lastViewedPageIndex + 1
+            : 1;
         if (chapter == null) {
+          final seedPage = initialPageIndex != null
+              ? initialPageIndex + 1
+              : koharuPageOneBased;
           chapter = Chapter(
             mangaId: manga.id,
             name: project.name,
             url: project.path,
             archivePath: project.path,
-            lastPageRead: initialPageIndex != null
-                ? '${initialPageIndex + 1}'
-                : '1',
+            lastPageRead: '$seedPage',
             updatedAt: now,
           )..manga.value = manga;
           chapter.id = isar.chapters.putSync(chapter);
@@ -303,6 +307,18 @@ class KoharuNativeReaderService {
           }
           if (initialPageIndex != null) {
             chapter.lastPageRead = '${initialPageIndex + 1}';
+            if (initialPageIndex + 1 < project.pageCount &&
+                (chapter.isRead ?? false)) {
+              chapter.isRead = false;
+            }
+            dirty = true;
+          } else if (project.lastPageId != null &&
+              (project.lastPagesModifiedMs ?? 0) > (chapter.updatedAt ?? 0)) {
+            chapter.lastPageRead = '$koharuPageOneBased';
+            if (koharuPageOneBased < project.pageCount &&
+                (chapter.isRead ?? false)) {
+              chapter.isRead = false;
+            }
             dirty = true;
           }
           if (dirty) {

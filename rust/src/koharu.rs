@@ -1,4 +1,4 @@
-//! Read, write, inspect, and composite Better Koharu GCP (v0.83.5) `.khrproj` projects.
+//! Read, write, inspect, and composite Better Koharu `.khr` / `.khrproj` projects.
 //!
 //! Format compatibility:
 //! - Envelope: `KHRSTATE` (8B) + version `1u32` LE + body_len `u64` LE + blake3(body) (32B) + revision-encoded `StoredStorageState`
@@ -702,7 +702,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Checks if another process (e.g. Better Koharu GCP.app) currently holds `project.lock`.
+/// Checks if another process (e.g. Better Koharu.app) currently holds `project.lock`.
 pub fn is_project_locked(root: &Path) -> bool {
     let lock_path = root.join("project.lock");
     let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
@@ -728,7 +728,7 @@ fn acquire_project_lock(root: &Path) -> Result<File> {
         .with_context(|| format!("failed to open lock file {}", lock_path.display()))?;
     match FileExt::try_lock(&file) {
         Ok(()) => Ok(file),
-        Err(fs4::TryLockError::WouldBlock) => bail!("PROJECT_LOCKED: This project is currently open in Better Koharu GCP. Close it in Koharu or create a new project."),
+        Err(fs4::TryLockError::WouldBlock) => bail!("PROJECT_LOCKED: This project is currently open in Better Koharu. Close it in Koharu or create a new project."),
         Err(fs4::TryLockError::Error(err)) => bail!("PROJECT_LOCKED: Failed to acquire project lock: {err}"),
     }
 }
@@ -1079,7 +1079,7 @@ struct FlowSeed {
 }
 
 /// Resolves per-flow sub-polygons for joined multi-lobe speech balloons,
-/// matching Better Koharu GCP v0.83.5 `resolve_balloon_flows`.
+/// matching Better Koharu `resolve_balloon_flows`.
 fn resolve_balloon_flows(
     page_id: EntityId,
     entity_map: &HashMap<EntityId, &StoredEntity>,
@@ -2029,7 +2029,7 @@ mod tests {
     #[test]
     fn inspect_real_koharu_projects_if_present() {
         let dir = PathBuf::from(
-            "/Users/me/Library/Application Support/Koharu.Better.GCP/projects",
+            "/Users/me/Library/Application Support/Koharu.Better/projects",
         );
         if !dir.is_dir() {
             return;

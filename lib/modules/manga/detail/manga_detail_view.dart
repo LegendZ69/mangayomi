@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:mangayomi/modules/koharu/local_linked_chapter_tile.dart';
+import 'package:mangayomi/modules/library/providers/local_archive.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/chapter_selection_reset_scope.dart';
 import 'package:mangayomi/modules/manga/detail/widgets/chapter_quick_filters.dart';
 import 'package:shiori/shiori.dart';
@@ -11,7 +16,9 @@ import 'package:mangayomi/modules/library/providers/library_filter_provider.dart
 import 'package:mangayomi/modules/library/widgets/library_dialogs.dart';
 import 'package:mangayomi/modules/koharu/koharu_actions.dart';
 import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
+import 'package:mangayomi/services/koharu/koharu_models.dart';
 import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/modules/manga/detail/chapter_bulk_actions.dart';
 import 'package:mangayomi/modules/manga/detail/detail_overflow_actions.dart';
 import 'package:mangayomi/modules/manga/detail/providers/isar_providers.dart';
@@ -73,10 +80,23 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
       ..addListener(() {
         ref.read(offetProvider.notifier).state = _scrollController.offset;
       });
+    if (!isLocalArchive) {
+      _localMangasSub = mangaRepository
+          .watchLocalByItemType(widget.itemType)
+          .listen((mangas) {
+            if (!mounted) return;
+            setState(() {
+              _localMangas = mangas;
+            });
+          });
+    }
   }
 
   @override
   void dispose() {
+    _localMangasSub?.cancel();
+    _chapterSearchController.dispose();
+    _chapterSearchFocus.dispose();
     _scrollController.dispose();
     _listController.dispose();
     super.dispose();
@@ -105,15 +125,26 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
   /// Lets "Current chapter" scroll a list of a thousand chapters to the one
   /// being read, without laying out everything in between.
   final _listController = ListController();
+  StreamSubscription<List<Manga>>? _localMangasSub;
+  List<Manga> _localMangas = const [];
+  final TextEditingController _chapterSearchController =
+      TextEditingController();
+  final FocusNode _chapterSearchFocus = FocusNode();
+  bool _chapterSearchOpen = false;
+  int _localFilterState = 0; // 0: all, 1: local/Koharu only, 2: hide local
 
   /// Scrolls to [chapter] in [chapters], or does nothing when it is not in
   /// the list as filtered now.
-  void _jumpTo(List<Chapter> chapters, Chapter chapter) {
+  void _jumpTo(
+    List<Chapter> chapters,
+    Chapter chapter, {
+    int leadingLocalCount = 0,
+  }) {
     final index = chapters.indexWhere((c) => c.id == chapter.id);
     if (index < 0) return;
     _listController.animateToItem(
-      // The header is the list's first item.
-      index: index + 1,
+      // The header is the list's first item, followed by any linked local rows.
+      index: index + 1 + leadingLocalCount,
       scrollController: _scrollController,
       alignment: 0.3,
       duration: (_) => ShioriMotion.of(context, ShioriMotion.enter),
@@ -146,6 +177,11 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
         if (selecting) {
           ref.read(chaptersListStateProvider.notifier).clear();
           ref.read(isLongPressedStateProvider.notifier).update(false);
+        } else if (_chapterSearchOpen) {
+          setState(() {
+            _chapterSearchOpen = false;
+            _chapterSearchController.clear();
+          });
         }
       case AppShortcut.refresh:
         // The menu's Refresh, which a local archive does not offer.
@@ -155,8 +191,12 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
         for (final chapter in _shownChapters) {
           ref.read(chaptersListStateProvider.notifier).selectAll(chapter);
         }
-      case AppShortcut.find ||
-          AppShortcut.back ||
+      case AppShortcut.find:
+        setState(() => _chapterSearchOpen = true);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _chapterSearchFocus.requestFocus();
+        });
+      case AppShortcut.back ||
           AppShortcut.settings ||
           AppShortcut.showShortcuts:
         break;
@@ -250,17 +290,148 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
   }
 
   Widget _buildWidget({required List<Chapter> chapters}) {
-    _shownChapters = chapters;
+    final koharuSettings =
+        ref.watch(koharuSettingsProvider).asData?.value ??
+        const KoharuSettings();
+    final koharuProjects = isDesktop && widget.itemType == ItemType.manga
+        ? (ref.watch(koharuProjectsProvider).asData?.value ?? const [])
+        : const <KoharuProjectInfo>[];
+    final allLinkedLocal = !isLocalArchive
+        ? collectLinkedLocalChapters(
+            onlineManga: widget.manga!,
+            allMangas: _localMangas,
+            koharuProjects: koharuProjects,
+            settings: koharuSettings,
+            matcher: ref.read(koharuMatcherProvider),
+          )
+        : const <LocalLinkedChapter>[];
+
+    final searchQuery = _chapterSearchController.text.trim().toLowerCase();
+    final unreadFilter = ref.watch(
+      chapterFilterUnreadStateProvider(mangaId: widget.manga!.id!),
+    );
+    final bookmarkedFilter = ref.watch(
+      chapterFilterBookmarkedStateProvider(mangaId: widget.manga!.id!),
+    );
+
+    final visibleLinkedLocal = _localFilterState == 2
+        ? const <LocalLinkedChapter>[]
+        : allLinkedLocal.where((item) {
+            if (unreadFilter == 1 && item.isRead) return false;
+            if (unreadFilter == 2 && !item.isRead) return false;
+            if (bookmarkedFilter == 1 && !item.isBookmarked) return false;
+            if (bookmarkedFilter == 2 && item.isBookmarked) return false;
+            if (searchQuery.isNotEmpty) {
+              final matchesTitle = item.title.toLowerCase().contains(
+                searchQuery,
+              );
+              final matchesBadge = item.badgeLabel.toLowerCase().contains(
+                searchQuery,
+              );
+              if (!matchesTitle && !matchesBadge) return false;
+            }
+            return true;
+          }).toList();
+
+    final visibleOnlineChapters = _localFilterState == 1
+        ? const <Chapter>[]
+        : (searchQuery.isEmpty
+              ? chapters
+              : chapters.where((c) {
+                  final name = (c.name ?? '').toLowerCase();
+                  final scanlator = (c.scanlator ?? '').toLowerCase();
+                  final desc = (c.description ?? '').toLowerCase();
+                  return name.contains(searchQuery) ||
+                      scanlator.contains(searchQuery) ||
+                      desc.contains(searchQuery);
+                }).toList());
+
+    final totalDisplayedCount =
+        visibleLinkedLocal.length + visibleOnlineChapters.length;
+
+    _shownChapters = visibleOnlineChapters;
     final chapterList = ref.watch(chaptersListStateProvider);
     final current = resumeChapterFor(
       widget.manga!,
       incognito: ref.watch(incognitoModeStateProvider),
     );
     final onJumpToCurrent =
-        current != null && chapters.any((c) => c.id == current.id)
-        ? () => _jumpTo(chapters, current)
+        current != null &&
+            visibleOnlineChapters.any((c) => c.id == current.id)
+        ? () => _jumpTo(
+            visibleOnlineChapters,
+            current,
+            leadingLocalCount: visibleLinkedLocal.length,
+          )
         : null;
     final isLongPressed = ref.watch(isLongPressedStateProvider);
+
+    Widget buildChapterFilters() {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ChapterQuickFilters(
+            manga: widget.manga!,
+            onMore: _showDraggableMenu,
+            localChapterCount: allLinkedLocal.length,
+            localFilterState: _localFilterState,
+            onCycleLocalFilter: allLinkedLocal.isNotEmpty
+                ? () => setState(
+                    () => _localFilterState = (_localFilterState + 1) % 3,
+                  )
+                : null,
+            searchOpen: _chapterSearchOpen,
+            onToggleSearch: () {
+              setState(() {
+                _chapterSearchOpen = !_chapterSearchOpen;
+                if (!_chapterSearchOpen) {
+                  _chapterSearchController.clear();
+                }
+              });
+              if (_chapterSearchOpen) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _chapterSearchFocus.requestFocus();
+                });
+              }
+            },
+          ),
+          if (_chapterSearchOpen)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShioriSpace.s16,
+                ShioriSpace.s8,
+                ShioriSpace.s16,
+                ShioriSpace.s4,
+              ),
+              child: TextField(
+                controller: _chapterSearchController,
+                focusNode: _chapterSearchFocus,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Symbols.search_rounded),
+                  hintText: 'Search chapters...',
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    tooltip: 'Clear search',
+                    icon: const Icon(Symbols.close_rounded),
+                    onPressed: () {
+                      setState(() {
+                        if (_chapterSearchController.text.isNotEmpty) {
+                          _chapterSearchController.clear();
+                        } else {
+                          _chapterSearchOpen = false;
+                        }
+                      });
+                    },
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
     return Stack(
       children: [
         DetailBanner(manga: widget.manga!, offsetProvider: offetProvider),
@@ -271,7 +442,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
             manga: widget.manga!,
             itemType: widget.itemType,
             isLocalArchive: isLocalArchive,
-            chapters: chapters,
+            chapters: visibleOnlineChapters,
             offsetProvider: offetProvider,
             onDownload: _downloadChaptersWithDestination,
             onShowFilterMenu: _showDraggableMenu,
@@ -290,7 +461,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                         isLocalArchive: isLocalArchive,
                         titleDescription: widget.titleDescription!,
                         action: widget.action!,
-                        chapterLength: chapters.length,
+                        chapterLength: totalDisplayedCount,
                         onJumpToCurrent: onJumpToCurrent,
                       ),
                     ),
@@ -308,7 +479,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                           padding: const EdgeInsets.only(top: 0, bottom: 60),
                           sliver: SuperSliverList.builder(
                             listController: _listController,
-                            itemCount: chapters.length + 1,
+                            itemCount: totalDisplayedCount + 1,
                             itemBuilder: (context, index) {
                               final l10n = l10nLocalizations(context)!;
                               int finalIndex = index - 1;
@@ -350,12 +521,10 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                                                       .itemType !=
                                                                   ItemType.anime
                                                               ? l10n.n_chapters(
-                                                                  chapters
-                                                                      .length,
+                                                                  totalDisplayedCount,
                                                                 )
                                                               : l10n.n_episodes(
-                                                                  chapters
-                                                                      .length,
+                                                                  totalDisplayedCount,
                                                                 ),
                                                           style: context
                                                               .shiori
@@ -483,15 +652,12 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                               manga: widget.manga!,
                                               chapters: chapters,
                                             ),
-                                          ChapterQuickFilters(
-                                            manga: widget.manga!,
-                                            onMore: _showDraggableMenu,
-                                          ),
+                                          buildChapterFilters(),
                                           // Fills an empty list below the
                                           // chips, as the phone header does:
                                           // above them, it pushed the chip
                                           // that emptied the list off screen.
-                                          if (chapters.isEmpty)
+                                          if (totalDisplayedCount == 0)
                                             Container(
                                               height: context.height(1),
                                               color: context.shiori.color.ink0,
@@ -508,12 +674,10 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                             titleDescription:
                                                 widget.titleDescription!,
                                             action: widget.action!,
-                                            chapterLength: chapters.length,
+                                            chapterLength: totalDisplayedCount,
                                             onJumpToCurrent: onJumpToCurrent,
-                                            chapterFilters: ChapterQuickFilters(
-                                              manga: widget.manga!,
-                                              onMore: _showDraggableMenu,
-                                            ),
+                                            chapterFilters:
+                                                buildChapterFilters(),
                                           ),
                                           if (isDesktop &&
                                               widget.itemType == ItemType.manga)
@@ -524,11 +688,22 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                         ],
                                       );
                               }
+                              if (finalIndex < visibleLinkedLocal.length) {
+                                return LocalLinkedChapterTile(
+                                  entry: visibleLinkedLocal[finalIndex],
+                                  hostManga: widget.manga!,
+                                  onMutated: () {
+                                    if (mounted) setState(() {});
+                                  },
+                                );
+                              }
+                              final onlineIndex =
+                                  finalIndex - visibleLinkedLocal.length;
                               return ChapterListTileWidget(
-                                chapter: chapters[finalIndex],
+                                chapter: visibleOnlineChapters[onlineIndex],
                                 manga: widget.manga!,
                                 chapterList: chapterList,
-                                allChapters: chapters,
+                                allChapters: visibleOnlineChapters,
                                 sourceExist: widget.sourceExist,
                               );
                             },
@@ -699,7 +874,7 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                               .enabled ??
                           true))
                     BottomSelectButton(
-                      tooltip: 'Send to Better Koharu GCP',
+                      tooltip: 'Send to Better Koharu',
                       icon: const Icon(Symbols.translate_rounded),
                       onPressed: () async {
                         final selected = List<Chapter>.from(
@@ -769,6 +944,32 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                   destructive: true,
                                   onPressed: () async {
                                     final navigator = Navigator.of(context);
+                                    final container = ProviderScope.containerOf(
+                                      context,
+                                      listen: false,
+                                    );
+                                    final targetManga = widget.manga!;
+                                    String deletedMangaDir = '';
+                                    if (isLocalArchive && isLastChapters) {
+                                      targetManga.chapters.loadSync();
+                                      deletedMangaDir = await deleteImport(
+                                        targetManga,
+                                        '',
+                                      );
+                                      final koharuRes =
+                                          await deleteMatchingKoharuProjectForLocalManga(
+                                            container: container,
+                                            manga: targetManga,
+                                          );
+                                      if (koharuRes.koharuWasLocked) {
+                                        botToast(
+                                          koharuRes.error ??
+                                              'Matched Koharu project is currently open in Better Koharu. Close it in Koharu to delete.',
+                                          tone: ShioriToastTone.warning,
+                                          second: 5,
+                                        );
+                                      }
+                                    }
                                     if (isLocalArchive) {
                                       final idsToDelete = selectedChapters
                                           .map((c) => c.id!)
@@ -796,13 +997,19 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                       navigator.pop();
                                       Future.delayed(
                                         const Duration(milliseconds: 350),
-                                        () {
+                                        () async {
                                           // Wiped, not just deleted: its
                                           // history, updates and per-series
                                           // settings go with it.
-                                          mangaRepository.wipeMangas([
-                                            widget.manga!,
+                                          await mangaRepository.wipeMangas([
+                                            targetManga,
                                           ]);
+                                          if (deletedMangaDir.isNotEmpty) {
+                                            deleteDirectoryIfEmptyOrOsJunk(
+                                              Directory(deletedMangaDir),
+                                            );
+                                          }
+                                          await sweepImportedCopies();
                                         },
                                       );
                                     }

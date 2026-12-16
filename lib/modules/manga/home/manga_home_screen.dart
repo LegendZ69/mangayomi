@@ -17,6 +17,7 @@ import 'package:mangayomi/models/settings.dart';
 import 'package:mangayomi/models/source.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/repositories/source_repository.dart';
+import 'package:mangayomi/modules/koharu/local_source_browser.dart';
 import 'package:mangayomi/modules/library/providers/library_state_provider.dart';
 import 'package:mangayomi/modules/library/widgets/local_scan_report_sheet.dart';
 import 'package:mangayomi/modules/main_view/app_shortcuts.dart';
@@ -485,6 +486,53 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
   @override
   Widget build(BuildContext context) {
     listenAppShortcuts(context, ref, _onAppShortcut);
+    final l10n = context.l10n;
+    final displayType = ref.watch(mangaHomeDisplayTypeStateProvider);
+    final displayTypeIcon = switch (displayType) {
+      DisplayType.comfortableGrid ||
+      DisplayType.compactGrid => Symbols.view_module_rounded,
+      _ => Symbols.view_list_rounded,
+    };
+    if (isLocal) {
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(
+            "${context.l10n.local_source} ${source.itemType.localized(context.l10n)}",
+          ),
+          actions: [
+            IconButton(
+              tooltip: l10n.rescan_local_folder,
+              splashRadius: 20,
+              onPressed: _rescanLocalFolders,
+              icon: const Icon(Symbols.folder_managed_rounded),
+            ),
+            ShioriMenuButton(
+              icon: displayTypeIcon,
+              tooltip: l10n.display_mode,
+              items: [
+                for (final (type, label) in [
+                  (DisplayType.comfortableGrid, l10n.comfortable_grid),
+                  (DisplayType.compactGrid, l10n.compact_grid),
+                  (DisplayType.list, l10n.list),
+                ])
+                  ShioriMenuItem(
+                    label: label,
+                    checked: displayType == type,
+                    onSelected: () => ref
+                        .read(mangaHomeDisplayTypeStateProvider.notifier)
+                        .setMangaHomeDisplayType(type),
+                  ),
+              ],
+            ),
+          ],
+        ),
+        body: LocalSourceBrowserBody(
+          itemType: source.itemType,
+          initialQuery: widget.query,
+          initialLatest: widget.isLatest,
+        ),
+      );
+    }
     if (_selectedIndex == 2 && (_isSearch && _query.isNotEmpty) ||
         _isFiltering) {
       _getManga = ref.watch(
@@ -500,13 +548,6 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     } else if (_selectedIndex == 0 && _query.isEmpty) {
       _getManga = ref.watch(getPopularProvider(source: source, page: 1));
     }
-    final l10n = context.l10n;
-    final displayType = ref.watch(mangaHomeDisplayTypeStateProvider);
-    final displayTypeIcon = switch (displayType) {
-      DisplayType.comfortableGrid ||
-      DisplayType.compactGrid => Symbols.view_module_rounded,
-      _ => Symbols.view_list_rounded,
-    };
     return Scaffold(
       appBar: AppBar(
         title: _isSearch

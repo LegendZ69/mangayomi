@@ -26,6 +26,7 @@ import 'package:mangayomi/modules/widgets/custom_extended_image_provider.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/track_repository.dart';
 import 'package:mangayomi/services/http/loopback_cover_recovery.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/utils/constant.dart';
 import 'package:mangayomi/utils/extensions/build_context_extensions.dart';
 import 'package:mangayomi/utils/extensions/manga_extensions.dart';
@@ -451,6 +452,18 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
           if (!widget.isLocalArchive) Expanded(child: _smartUpdateDays()),
           _action(),
           Expanded(child: DetailExploreButton(manga: widget.manga)),
+          Expanded(
+            child: DetailHeaderAction(
+              icon: Symbols.folder_special_rounded,
+              label: context.l10n.local_source,
+              tooltip: 'Show in Local Source',
+              onPressed: () => openLocalSourceScreen(
+                context,
+                itemType: widget.manga.itemType,
+                initialQuery: widget.manga.name,
+              ),
+            ),
+          ),
           if (!widget.isLocalArchive)
             Expanded(
               child: DetailHeaderAction(

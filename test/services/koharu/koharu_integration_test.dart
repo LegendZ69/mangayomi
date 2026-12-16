@@ -9,6 +9,7 @@ import 'package:mangayomi/services/koharu/koharu_matcher.dart';
 import 'package:mangayomi/services/koharu/koharu_metadata_reader.dart';
 import 'package:mangayomi/services/koharu/koharu_models.dart';
 import 'package:mangayomi/services/koharu/koharu_settings_store.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:path/path.dart' as p;
 
 Manga _testManga({
@@ -39,6 +40,9 @@ void main() {
 
       final store = KoharuSettingsStore(
         baseDirectoryResolver: () async => tmp,
+        directoryExists: (path) =>
+            path == '/Applications/Better Koharu.app' ||
+            path == '/Users/me/Library/Application Support/Koharu.Better',
       );
       final initial = await store.load();
       expect(initial.enabled, isTrue);
@@ -63,6 +67,33 @@ void main() {
       expect(reloaded.mangaProjectLinks['id:42'], 'Onsen Shark');
     });
 
+    test('migrates legacy Better Koharu GCP paths to Better Koharu on load', () async {
+      final tmp = await Directory.systemTemp.createTemp('koharu_migrate_test_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      final configFile = File(p.join(tmp.path, 'koharu_integration.json'));
+      await configFile.writeAsString(
+        jsonEncode({
+          'koharuAppPath': '/Applications/Better Koharu GCP.app',
+          'appSupportDirectory':
+              '/Users/me/Library/Application Support/Koharu.Better.GCP',
+        }),
+      );
+
+      final store = KoharuSettingsStore(
+        baseDirectoryResolver: () async => tmp,
+        directoryExists: (path) =>
+            path == '/Applications/Better Koharu.app' ||
+            path == '/Users/me/Library/Application Support/Koharu.Better',
+      );
+      final loaded = await store.load();
+      expect(loaded.koharuAppPath, '/Applications/Better Koharu.app');
+      expect(
+        loaded.appSupportDirectory,
+        '/Users/me/Library/Application Support/Koharu.Better',
+      );
+    });
+
     test('resolves upstream Koharu .khr projects directory and config path', () {
       const settings = KoharuSettings();
       expect(
@@ -73,6 +104,7 @@ void main() {
         settings.resolvedConfigTomlPath,
         anyOf(
           endsWith(p.join('.koharu', 'config.toml')),
+          endsWith(p.join('.better-koharu', 'config.toml')),
           endsWith(p.join('.better-koharu-gcp', 'config.toml')),
         ),
       );
@@ -116,7 +148,7 @@ family = "CCWildWords"
       expect(cfg.fontFamilies, ['CCWildWords']);
     });
 
-    test('parses legacy Better Koharu GCP config.toml', () {
+    test('parses legacy Better Koharu config.toml', () {
       const toml = '''
 [pipeline.detection]
 model = "koharu-layout-rfdetr-seg-2xl"
@@ -164,7 +196,7 @@ font_families = [
 
       await File(p.join(tmp.path, 'exports.json')).writeAsString(
         jsonEncode({
-          '/Users/me/Library/Application Support/Koharu.Better.GCP/projects/Onsen Shark.khr': {
+          '/Users/me/Library/Application Support/Koharu.Better/projects/Onsen Shark.khr': {
             'at': 1796275072066,
             'format': 'cbz',
             'order': 10,
@@ -174,7 +206,7 @@ font_families = [
       );
       await File(p.join(tmp.path, 'last-runs.json')).writeAsString(
         jsonEncode({
-          '/Users/me/Library/Application Support/Koharu.Better.GCP/projects/Onsen Shark.khr': {
+          '/Users/me/Library/Application Support/Koharu.Better/projects/Onsen Shark.khr': {
             'id': 'run-1',
             'state': 'finished',
             'ended': 1796275058953,
@@ -189,7 +221,7 @@ font_families = [
       final upToDate = snap.enrich(
         const KoharuProjectInfo(
           name: 'Onsen Shark',
-          path: '/Users/me/Library/Application Support/Koharu.Better.GCP/projects/Onsen Shark.khr',
+          path: '/Users/me/Library/Application Support/Koharu.Better/projects/Onsen Shark.khr',
           documentId: 'doc-1',
           revision: 12,
           pageOrderEpoch: 10,
@@ -212,7 +244,7 @@ font_families = [
       final modifiedAfterExport = snap.enrich(
         const KoharuProjectInfo(
           name: 'Onsen Shark',
-          path: '/Users/me/Library/Application Support/Koharu.Better.GCP/projects/Onsen Shark.khr',
+          path: '/Users/me/Library/Application Support/Koharu.Better/projects/Onsen Shark.khr',
           documentId: 'doc-1',
           revision: 13,
           pageOrderEpoch: 10,
@@ -230,6 +262,75 @@ font_families = [
       );
       expect(modifiedAfterExport.hasUnexportedChanges, isTrue);
       expect(modifiedAfterExport.shortBadgeLabel, 'KH 100%');
+    });
+
+    test('writes, reads, and removes last-pages.json entries atomically', () async {
+      final tmp = await Directory.systemTemp.createTemp('koharu_lastpages_test_');
+      addTearDown(() => tmp.delete(recursive: true));
+
+      const reader = KoharuMetadataReader();
+      final projectPath = p.join(tmp.path, 'projects', 'Sample.khr');
+
+      await reader.writeLastPage(tmp.path, projectPath, 'page-12');
+      final snap1 = await reader.readAppSupport(tmp.path);
+      expect(snap1.lastPages[p.normalize(projectPath)], 'page-12');
+      expect(snap1.lastPagesModifiedMs, isNotNull);
+
+      final enriched = snap1.enrich(
+        KoharuProjectInfo(
+          name: 'Sample',
+          path: projectPath,
+          documentId: 'doc-sample',
+          revision: 1,
+          pageOrderEpoch: 1,
+          pageCount: 2,
+          detectedPageCount: 0,
+          ocrPageCount: 0,
+          inpaintedPageCount: 0,
+          translatedPageCount: 0,
+          totalTextBlocks: 0,
+          translatedTextBlocks: 0,
+          lastModifiedMs: 100,
+          isOpenInKoharu: false,
+          pages: const [
+            KoharuPageOverview(
+              id: 'page-1',
+              index: 0,
+              label: '001.jpg',
+              width: 100,
+              height: 100,
+              epoch: 1,
+              hasDetection: false,
+              hasOcr: false,
+              hasInpainting: false,
+              hasTranslation: false,
+              textBlockCount: 0,
+              translatedBlockCount: 0,
+            ),
+            KoharuPageOverview(
+              id: 'page-12',
+              index: 1,
+              label: '002.jpg',
+              width: 100,
+              height: 100,
+              epoch: 1,
+              hasDetection: false,
+              hasOcr: false,
+              hasInpainting: false,
+              hasTranslation: false,
+              textBlockCount: 0,
+              translatedBlockCount: 0,
+            ),
+          ],
+        ),
+      );
+      expect(enriched.lastPageId, 'page-12');
+      expect(enriched.lastViewedPageIndex, 1);
+      expect(enriched.lastPagesModifiedMs, snap1.lastPagesModifiedMs);
+
+      await reader.removeLastPage(tmp.path, projectPath);
+      final snap2 = await reader.readAppSupport(tmp.path);
+      expect(snap2.lastPages, isEmpty);
     });
   });
 
@@ -323,6 +424,83 @@ font_families = [
         KoharuMatcher.sanitizeKoharuProjectName('My: Manga / Vol. 1?... '),
         'My_ Manga _ Vol. 1_',
       );
+    });
+  });
+
+  group('LocalSourceBridge', () {
+    const matcher = KoharuMatcher();
+
+    test('matches online manga to local-source entries while skipping koharu backing records', () {
+      final online = _testManga(
+        id: 10,
+        name: 'Haikyou Meguri Koko kara Saki wa Jiko Sekinin desu!',
+        source: 'Rawkuma',
+        lang: 'ja',
+      );
+      final localTranslated = Manga(
+        id: 11,
+        name: 'Haikyou Meguri Koko kara Saki wa Jiko Sekinin desu! (Koharu)',
+        source: 'local',
+        lang: '',
+        sourceId: null,
+        link: 'local/Haikyou Meguri',
+        imageUrl: '',
+        description: '',
+        author: '',
+        artist: '',
+        genre: const [],
+        status: Status.ongoing,
+        isLocalArchive: true,
+      );
+      final hiddenKoharu = Manga(
+        id: 12,
+        name: 'Haikyou Meguri Koko kara Saki wa Jiko Sekinin desu!',
+        source: 'koharu',
+        lang: '',
+        sourceId: null,
+        link: '/tmp/Haikyou.khr',
+        imageUrl: '',
+        description: '',
+        author: '',
+        artist: '',
+        genre: const [],
+        status: Status.ongoing,
+      );
+      final otherLocal = Manga(
+        id: 13,
+        name: 'Unrelated Series',
+        source: 'local',
+        lang: '',
+        sourceId: null,
+        link: 'local/Unrelated',
+        imageUrl: '',
+        description: '',
+        author: '',
+        artist: '',
+        genre: const [],
+        status: Status.ongoing,
+        isLocalArchive: true,
+      );
+
+      expect(isMangayomiLocalEntry(online), isFalse);
+      expect(isMangayomiLocalEntry(localTranslated), isTrue);
+      expect(isMangayomiLocalEntry(hiddenKoharu), isFalse);
+
+      final matches = matchLocalMangasForManga(
+        online,
+        [online, localTranslated, hiddenKoharu, otherLocal],
+        const KoharuSettings(),
+        matcher,
+      );
+      expect(matches.map((m) => m.id).toList(), [11]);
+
+      final byProject = matchLocalMangasForProjectName(
+        'Haikyou Meguri Koko kara Saki wa Jiko Sekinin desu!',
+        [online, localTranslated, hiddenKoharu, otherLocal],
+        const KoharuSettings(),
+        matcher,
+      );
+      expect(byProject.map((m) => m.id).toList(), [11]);
     });
   });
 

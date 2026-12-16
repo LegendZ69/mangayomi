@@ -321,4 +321,102 @@ void main() {
     expect(snapshot.hasNewerCommits, isTrue);
     expect(compareCalled, isFalse);
   });
+
+  test('latestCommit channel matches rolling nightly release by commit marker in body', () async {
+    const headSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const baseSha = '1111111111111111111111111111111111111111';
+    final client = MockClient((req) async {
+      if (req.url.path == '/repos/LegendZ69/mangayomi/releases') {
+        return http.Response(
+          jsonEncode([
+            {
+              'tag_name': 'nightly',
+              'prerelease': true,
+              'draft': false,
+              'target_commitish': 'better-mangayomi',
+              'html_url': 'https://github.com/LegendZ69/mangayomi/releases/tag/nightly',
+              'body': 'Automated macOS build.\n\ncommit: $headSha\n',
+              'assets': [
+                {
+                  'name': 'Better_Mangayomi_macos.app.tar.gz',
+                  'browser_download_url': 'https://example.org/Better_Mangayomi_macos.app.tar.gz',
+                  'size': 120000000,
+                },
+                {
+                  'name': 'Mangayomi-nightly-windows.zip',
+                  'browser_download_url': 'https://example.org/windows.zip',
+                  'size': 90000000,
+                },
+                {
+                  'name': 'Mangayomi-nightly-linux.AppImage',
+                  'browser_download_url': 'https://example.org/linux.AppImage',
+                  'size': 90000000,
+                },
+              ],
+            },
+          ]),
+          200,
+        );
+      }
+      if (req.url.path == '/repos/LegendZ69/mangayomi/commits/better-mangayomi') {
+        return http.Response(
+          jsonEncode({
+            'sha': headSha,
+            'html_url': 'https://github.com/LegendZ69/mangayomi/commit/$headSha',
+            'commit': {
+              'message': 'Fast updater',
+              'author': {'name': 'LegendZ69', 'date': '2026-12-15T12:00:00Z'},
+            },
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/repos/LegendZ69/mangayomi/commits/v1.0.0') {
+        return http.Response(jsonEncode({'sha': baseSha}), 200);
+      }
+      if (req.url.path.contains('/compare/')) {
+        return http.Response(
+          jsonEncode({
+            'status': 'ahead',
+            'ahead_by': 1,
+            'behind_by': 0,
+            'html_url': 'https://github.com/LegendZ69/mangayomi/compare/$baseSha...$headSha',
+            'base_commit': {'sha': baseSha},
+            'commits': [
+              {
+                'sha': headSha,
+                'html_url': 'https://github.com/LegendZ69/mangayomi/commit/$headSha',
+                'commit': {
+                  'message': 'Fast updater',
+                  'author': {'name': 'LegendZ69', 'date': '2026-12-15T12:00:00Z'},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path.endsWith('/actions/runs')) {
+        return http.Response(jsonEncode({'workflow_runs': []}), 200);
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final update = await performManualUpdateCheck(
+      client: client,
+      repo: const GitHubRepoSpec(
+        owner: 'LegendZ69',
+        repo: 'mangayomi',
+        branch: 'better-mangayomi',
+      ),
+      channel: AppUpdateChannel.latestCommit,
+    );
+    expect(update, isNotNull);
+    expect(update!.isCommitUpdate, isTrue);
+    expect(update.assets, isNotEmpty);
+    expect(
+      update.assets.first.fileName,
+      'Better_Mangayomi_macos.app.tar.gz',
+    );
+  });
 }

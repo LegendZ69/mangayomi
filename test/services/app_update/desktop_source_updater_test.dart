@@ -498,6 +498,134 @@ packages:
       expect(finalPubspec, contains("riverpod_annotation: '4.0.0'"));
       expect(finalPubspec, contains(cachedExt.path));
     });
+
+    test('uses persistent incremental git checkout and skips unchanged pub get', () async {
+      final appsDir = await Directory(p.join(tempDir.path, 'Applications')).create();
+      final currentExe = p.join(
+        appsDir.path,
+        'Better Mangayomi.app',
+        'Contents',
+        'MacOS',
+        'mangayomi',
+      );
+      await File(currentExe).parent.create(recursive: true);
+      await File(currentExe).writeAsString('old');
+
+      final cacheRoot = Directory(p.join(tempDir.path, 'cache'));
+      final repoDir = Directory(
+        p.join(cacheRoot.path, 'repos', 'legendz69_mangayomi'),
+      );
+      await Directory(p.join(repoDir.path, '.git')).create(recursive: true);
+      await File(p.join(repoDir.path, 'pubspec.yaml')).writeAsString(
+        'name: mangayomi\nversion: 0.9.98+131\n',
+      );
+      await File(p.join(repoDir.path, 'pubspec.lock')).writeAsString('packages: {}\n');
+
+      final gitCommands = <List<String>>[];
+      final flutterCommands = <List<String>>[];
+      Map<String, String>? buildEnv;
+      var exited = false;
+
+      final desktopUpdater = DesktopAppUpdater(
+        executablePath: currentExe,
+        currentPid: 4242,
+        exitApp: () => exited = true,
+        runProcess: (exe, args, {workingDirectory}) async {
+          if (exe == 'cp' && args.first == '-cR') {
+            final dest = Directory(args[2]);
+            await Directory(p.join(dest.path, 'Contents', 'MacOS')).create(recursive: true);
+            await File(p.join(dest.path, 'Contents', 'MacOS', 'mangayomi')).writeAsString('new');
+          }
+          return ProcessResult(1, 0, '', '');
+        },
+        startDetached: (_, _, {mode = ProcessStartMode.detached}) async => _FakeProcess(0),
+      );
+
+      final updater = DesktopSourceUpdater(
+        desktopUpdater: desktopUpdater,
+        useIncrementalGitCache: true,
+        cacheRootDir: cacheRoot,
+        isMacOS: true,
+        isWindows: false,
+        isLinux: false,
+        environment: {'HOME': '/Users/tester', 'PATH': '/usr/bin:/bin'},
+        fileExists: (path) => path == '/Users/tester/development/flutter/bin/flutter',
+        runProcess: (exe, args, {workingDirectory}) async {
+          if (exe == 'git') {
+            gitCommands.add(args);
+            if (args.first == 'cat-file') {
+              return ProcessResult(1, 1, '', 'not local yet');
+            }
+            return ProcessResult(1, 0, 'abcdef1234567890abcdef1234567890abcdef12', '');
+          }
+          return ProcessResult(1, 0, '', '');
+        },
+        startProcess: (exe, args, {workingDirectory, environment, runInShell = false}) async {
+          if (exe == 'git') {
+            gitCommands.add(args);
+            return _FakeProcess(0);
+          }
+          flutterCommands.add(args);
+          if (args.length >= 2 && args[0] == 'pub' && args[1] == 'get') {
+            await Directory(p.join(workingDirectory!, '.dart_tool')).create(recursive: true);
+            await File(p.join(workingDirectory, '.dart_tool', 'package_config.json'))
+                .writeAsString('{}');
+          }
+          if (args.isNotEmpty && args.first == 'build') {
+            buildEnv = environment;
+            final builtApp = Directory(
+              p.join(
+                workingDirectory!,
+                'build',
+                'macos',
+                'Build',
+                'Products',
+                'Release',
+                'mangayomi.app',
+              ),
+            );
+            await Directory(p.join(builtApp.path, 'Contents', 'MacOS')).create(recursive: true);
+            await File(p.join(builtApp.path, 'Contents', 'MacOS', 'mangayomi'))
+                .writeAsString('built');
+          }
+          return _FakeProcess(0);
+        },
+      );
+
+      const fullSha = 'abcdef1234567890abcdef1234567890abcdef12';
+      final outcome = await updater.updateToCommit(
+        repo: const GitHubRepoSpec(
+          owner: 'LegendZ69',
+          repo: 'mangayomi',
+          branch: 'better-mangayomi',
+        ),
+        commitSha: fullSha,
+        workDir: Directory(p.join(tempDir.path, 'work1')),
+        onProgress: (_) {},
+      );
+
+      expect(outcome, DesktopInstallOutcome.restartingForUpdate);
+      expect(exited, isTrue);
+      expect(gitCommands.any((c) => c.contains('fetch') && c.contains(fullSha)), isTrue);
+      expect(gitCommands.any((c) => c.contains('checkout') && c.contains(fullSha)), isTrue);
+      expect(flutterCommands.first, ['pub', 'get', '--offline']);
+      expect(buildEnv?['CARGO_TARGET_DIR'], p.join(cacheRoot.path, 'cargo_target'));
+
+      // Second build with unchanged pubspec skips pub get completely.
+      flutterCommands.clear();
+      await updater.updateToCommit(
+        repo: const GitHubRepoSpec(
+          owner: 'LegendZ69',
+          repo: 'mangayomi',
+          branch: 'better-mangayomi',
+        ),
+        commitSha: fullSha,
+        workDir: Directory(p.join(tempDir.path, 'work2')),
+        onProgress: (_) {},
+      );
+      expect(flutterCommands.any((c) => c.first == 'pub'), isFalse);
+      expect(flutterCommands.single.first, 'build');
+    });
   });
 }
 

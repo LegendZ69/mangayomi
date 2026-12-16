@@ -21,7 +21,14 @@ void main() {
       UpdateAsset('https://x/Mangayomi-v1.0-linux.zip', size: 18),
     ];
 
-    test('picks macOS DMG first and falls back to macOS ZIP/PKG', () {
+    test('picks macOS .app.tar.gz first, then DMG, ZIP, PKG', () {
+      expect(
+        pickMacOsAsset(const [
+          UpdateAsset('https://x/Mangayomi-v1.0-macos.dmg'),
+          UpdateAsset('https://x/Better_Mangayomi_0.9.96_macos.app.tar.gz'),
+        ])?.kind,
+        DesktopAssetKind.macOsTarGz,
+      );
       expect(pickMacOsAsset(assets)?.kind, DesktopAssetKind.macOsDmg);
       expect(
         pickMacOsAsset(const [
@@ -183,6 +190,58 @@ void main() {
 
       expect(outcome, DesktopInstallOutcome.openedExternalInstaller);
       expect(calls, ['open ${dmgFile.path}']);
+    });
+
+    test('macOS .app.tar.gz extracts natively via tar and atomically swaps + exits', () async {
+      final appsDir = await Directory(p.join(tempDir.path, 'Applications')).create();
+      final installedApp = await Directory(
+        p.join(appsDir.path, 'Better Mangayomi.app', 'Contents', 'MacOS'),
+      ).create(recursive: true);
+      final exeFile = File(p.join(installedApp.path, 'mangayomi'))..writeAsStringSync('old');
+      final tarFile = File(p.join(tempDir.path, 'Better_Mangayomi_macos.app.tar.gz'))
+        ..writeAsStringSync('tgz');
+      final workDir = await Directory(p.join(tempDir.path, 'work')).create();
+
+      final calls = <String>[];
+      var exited = false;
+      final updater = DesktopAppUpdater(
+        executablePath: exeFile.path,
+        currentPid: 5151,
+        runProcess: (exe, args, {workingDirectory}) async {
+          calls.add('$exe ${args.join(' ')}');
+          if (exe == 'tar') {
+            final dest = args[args.indexOf('-C') + 1];
+            final appMacOs = Directory(
+              p.join(dest, 'Better Mangayomi.app', 'Contents', 'MacOS'),
+            );
+            await appMacOs.create(recursive: true);
+            await File(p.join(appMacOs.path, 'mangayomi')).writeAsString('new');
+          }
+          return ProcessResult(0, 0, '', '');
+        },
+        startDetached: (exe, args, {mode = ProcessStartMode.detached}) async {
+          calls.add('detached:$exe ${args.join(' ')}');
+          return _FakeProcess();
+        },
+        exitApp: () => exited = true,
+      );
+
+      final outcome = await updater.install(
+        downloadedFile: tarFile,
+        selection: const DesktopAssetSelection(
+          asset: UpdateAsset('https://x/Better_Mangayomi_macos.app.tar.gz'),
+          kind: DesktopAssetKind.macOsTarGz,
+          replacesAndRestarts: true,
+        ),
+        workDir: workDir,
+      );
+
+      expect(outcome, DesktopInstallOutcome.restartingForUpdate);
+      expect(exited, isTrue);
+      expect(calls.any((c) => c.startsWith('tar -xzf ')), isTrue);
+      final script = File(p.join(workDir.path, 'apply_update.sh')).readAsStringSync();
+      expect(script, contains('renamex_np'));
+      expect(script, contains('kill -0 5151'));
     });
 
     test('Windows ZIP extracts safely (blocking Zip Slip) and runs PowerShell swap', () async {

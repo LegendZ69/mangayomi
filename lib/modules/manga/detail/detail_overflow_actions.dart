@@ -20,6 +20,7 @@ import 'package:mangayomi/modules/manga/detail/providers/export_metadata.dart';
 import 'package:mangayomi/modules/library/widgets/category_selection_dialog.dart';
 import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/services/local_folders.dart';
 import 'package:mangayomi/utils/extensions/string_extensions.dart';
 import 'package:mangayomi/utils/headers.dart';
@@ -144,6 +145,13 @@ Future<void> handleDetailOverflowAction({
           linkedManga: manga,
         );
       }
+      break;
+    case 12:
+      openLocalSourceScreen(
+        context,
+        itemType: manga.itemType,
+        initialQuery: manga.name,
+      );
       break;
   }
 }

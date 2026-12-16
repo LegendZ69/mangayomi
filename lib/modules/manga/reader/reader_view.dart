@@ -1412,8 +1412,8 @@ class _MangaChapterPageGalleryState
 
     return IconButton(
       tooltip: matched != null
-          ? 'Better Koharu GCP (${matched.translationPercent}% translated)'
-          : 'Send to Better Koharu GCP',
+          ? 'Better Koharu (${matched.translationPercent}% translated)'
+          : 'Send to Better Koharu',
       icon: Icon(
         Symbols.translate_rounded,
         color: matched != null ? context.shiori.color.accentInk : null,
@@ -1448,7 +1448,7 @@ class _MangaChapterPageGalleryState
 
     await showShioriSheet<void>(
       context,
-      title: 'Better Koharu GCP',
+      title: 'Better Koharu',
       builder: (sheetCtx) => SafeArea(
         top: false,
         child: Column(
@@ -1496,7 +1496,7 @@ class _MangaChapterPageGalleryState
                 ),
               ListTile(
                 leading: const Icon(Symbols.open_in_new_rounded),
-                title: const Text('Open Better Koharu GCP'),
+                title: const Text('Open Better Koharu'),
                 onTap: () {
                   Navigator.pop(sheetCtx);
                   bridge.launchBetterKoharu(settings);
@@ -1597,7 +1597,7 @@ class _MangaChapterPageGalleryState
               ),
               ListTile(
                 leading: const Icon(Symbols.open_in_new_rounded),
-                title: const Text('Open Better Koharu GCP'),
+                title: const Text('Open Better Koharu'),
                 onTap: () {
                   Navigator.pop(sheetCtx);
                   bridge.launchBetterKoharu(settings);

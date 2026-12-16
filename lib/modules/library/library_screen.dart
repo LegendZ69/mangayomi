@@ -42,6 +42,7 @@ import 'package:mangayomi/repositories/settings_repository.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/modules/koharu/koharu_actions.dart';
 import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/services/local_folders.dart';
 import 'package:mangayomi/utils/reveal_in_file_manager.dart';
 import 'package:shiori/shiori.dart';
@@ -912,6 +913,22 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                 onPressed: () async =>
                     revealLocalPath(await localPathOf(manga)),
               ),
+            if (mangaIds.length == 1)
+              BottomSelectButton(
+                icon: const Icon(Symbols.folder_special_rounded),
+                tooltip: 'Show in Local Source',
+                onPressed: () {
+                  final manga = mangaRepository.findById(mangaIds.first);
+                  if (manga == null) return;
+                  ref.read(isLongPressedStateProvider.notifier).update(false);
+                  ref.read(mangasListStateProvider.notifier).clear();
+                  openLocalSourceScreen(
+                    context,
+                    itemType: manga.itemType,
+                    initialQuery: manga.name,
+                  );
+                },
+              ),
             if (isDesktop &&
                 widget.itemType == ItemType.manga &&
                 mangaIds.length == 1 &&
@@ -919,7 +936,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen>
                     true))
               BottomSelectButton(
                 icon: const Icon(Symbols.translate_rounded),
-                tooltip: 'Send to Better Koharu GCP',
+                tooltip: 'Send to Better Koharu',
                 onPressed: () async {
                   final manga = mangaRepository.findById(mangaIds.first);
                   if (manga == null) return;

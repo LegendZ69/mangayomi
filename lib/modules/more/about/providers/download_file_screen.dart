@@ -106,6 +106,8 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
 
   late final http.Client _client = widget.client ?? http.Client();
   ResumableFileDownload? _download;
+  PrefetchAttachment? _prefetchAttachment;
+  bool _prefetchCancelledByUser = false;
   DesktopSourceUpdater? _activeSourceUpdater;
   final ScrollController _changelogScrollController = ScrollController();
 
@@ -191,6 +193,7 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
   @override
   void dispose() {
     _download?.cancel();
+    _prefetchAttachment?.detach();
     _activeSourceUpdater?.cancel();
     if (widget.client == null) _client.close();
     _changelogScrollController.dispose();
@@ -252,6 +255,10 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
               if (_isDownloading) {
                 try {
                   await _download?.cancel();
+                  if (_prefetchAttachment != null) {
+                    _prefetchCancelledByUser = true;
+                    await _prefetchAttachment?.cancel();
+                  }
                   await _activeSourceUpdater?.cancel();
                 } catch (error, stackTrace) {
                   recordError(
@@ -927,7 +934,13 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
           p.join((await getTemporaryDirectory()).path, 'mangayomi_update'),
         );
     final workDir = await Directory(
-      p.join(baseDir.path, 'update_${widget.updateAvailable.version}'),
+      p.join(
+        baseDir.path,
+        DesktopUpdatePrefetcher.workDirName(
+          version: widget.updateAvailable.version,
+          commitSha: widget.updateAvailable.commitSha,
+        ),
+      ),
     ).create(recursive: true);
     final fileName = selection.asset.fileName.isNotEmpty
         ? selection.asset.fileName
@@ -977,6 +990,25 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
   }) async {
     final l10n = context.l10n;
     final uri = Uri.parse(url);
+    _prefetchCancelledByUser = false;
+    final attached = DesktopUpdatePrefetcher.attachIfInFlight(file, _onProgress);
+    if (attached != null) {
+      _prefetchAttachment = attached;
+      try {
+        final ok = await attached.future;
+        if (ok && await file.exists()) return mounted;
+        if (!mounted || _prefetchCancelledByUser) return false;
+      } catch (_) {
+        if (!mounted || _prefetchCancelledByUser) return false;
+        // Fall through to foreground resumable download if background prefetch failed.
+      } finally {
+        attached.detach();
+        if (identical(_prefetchAttachment, attached)) {
+          _prefetchAttachment = null;
+        }
+      }
+    }
+
     final reused = await ResumableFileDownload.reuseExistingFile(
       client: _client,
       url: uri,

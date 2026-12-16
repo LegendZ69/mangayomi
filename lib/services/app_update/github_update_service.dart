@@ -42,7 +42,7 @@ class UpdateRepoPreset {
 
   static const fork = UpdateRepoPreset(
     slug: 'LegendZ69/mangayomi',
-    defaultBranch: 'main',
+    defaultBranch: 'better-mangayomi',
   );
 
   static const defaultRepo = official;
@@ -480,6 +480,9 @@ class GitHubUpdateService {
     final htmlUrl = (release['html_url'] as String?) ?? '';
     final prerelease = release['prerelease'] as bool? ?? false;
     final targetCommitish = release['target_commitish'] as String?;
+    final commitSha =
+        AppBuildInfo.normalizeSha(targetCommitish) ??
+        _extractCommitShaFromReleaseBody(body);
     final rawAssets = release['assets'] as List<dynamic>? ?? const [];
     final assets = <UpdateAsset>[
       for (final asset in rawAssets.whereType<Map<String, dynamic>>())
@@ -501,9 +504,20 @@ class GitHubUpdateService {
       )?.toLocal(),
       prerelease: prerelease,
       tagName: tagName.trim(),
-      commitSha: AppBuildInfo.normalizeSha(targetCommitish),
+      commitSha: commitSha,
       repository: repository,
     );
+  }
+
+  static final RegExp _bodyCommitPattern = RegExp(
+    r'(?:<!--\s*commit\s*:\s*|(?:^|\n)\s*commit\s*:\s*)([0-9a-fA-F]{7,40})\b',
+    caseSensitive: false,
+  );
+
+  static String? _extractCommitShaFromReleaseBody(String body) {
+    final match = _bodyCommitPattern.firstMatch(body);
+    if (match == null) return null;
+    return AppBuildInfo.normalizeSha(match.group(1));
   }
 
   /// Parses a single GitHub commit JSON object into [CommitInfo].

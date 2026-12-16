@@ -1206,17 +1206,17 @@ final settingsIndex = <SettingsEntry>[
   ),
   if (isDesktop) ...[
     SettingsEntry(
-      title: (_) => 'Better Koharu GCP',
+      title: (_) => 'Better Koharu',
       subtitle: (_) =>
           'Configure Koharu project bridge, translated output destination, and library badges',
-      section: (_) => 'Better Koharu GCP',
+      section: (_) => 'Better Koharu',
       route: '/koharuSettings',
     ),
     SettingsEntry(
       title: (_) => 'Koharu Projects Hub',
       subtitle: (_) =>
-          'Browse, read, and sync Better Koharu GCP translation projects',
-      section: (_) => 'Better Koharu GCP',
+          'Browse, read, and sync Better Koharu translation projects',
+      section: (_) => 'Better Koharu',
       route: '/koharu',
     ),
   ],

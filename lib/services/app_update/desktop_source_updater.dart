@@ -49,9 +49,14 @@ typedef BuildProcessStarter =
       bool runInShell,
     });
 
-/// Downloads a GitHub commit archive, builds a release desktop bundle using the
-/// local Flutter toolchain, and swaps + restarts the running app in-place via
-/// [DesktopAppUpdater].
+/// Updates a desktop build to a specific GitHub commit and swaps + restarts the
+/// running app in-place via [DesktopAppUpdater].
+///
+/// When [useIncrementalGitCache] is enabled (default when `git` is available
+/// and no custom HTTP test client is injected), reuses a persistent git
+/// checkout and warm Flutter/Xcode/Cargo build cache so updates fetch only
+/// changed git objects and recompile incrementally instead of doing a cold
+/// build from a throwaway temp archive every time.
 class DesktopSourceUpdater {
   DesktopSourceUpdater({
     this.client,
@@ -63,6 +68,8 @@ class DesktopSourceUpdater {
     bool? isMacOS,
     bool? isWindows,
     bool? isLinux,
+    bool? useIncrementalGitCache,
+    this.cacheRootDir,
   }) : _desktopUpdater = desktopUpdater ?? DesktopAppUpdater(),
        _startProcess = startProcess ?? _defaultStartProcess,
        _runProcess = runProcess ?? _defaultRunProcess,
@@ -70,7 +77,8 @@ class DesktopSourceUpdater {
        _fileExists = fileExists ?? ((path) => File(path).existsSync()),
        _isMacOS = isMacOS ?? Platform.isMacOS,
        _isWindows = isWindows ?? Platform.isWindows,
-       _isLinux = isLinux ?? Platform.isLinux;
+       _isLinux = isLinux ?? Platform.isLinux,
+       _useIncrementalGitCache = useIncrementalGitCache ?? (client == null);
 
   final http.Client? client;
   final DesktopAppUpdater _desktopUpdater;
@@ -81,6 +89,8 @@ class DesktopSourceUpdater {
   final bool _isMacOS;
   final bool _isWindows;
   final bool _isLinux;
+  final bool _useIncrementalGitCache;
+  final Directory? cacheRootDir;
 
   Process? _activeProcess;
   http.Client? _ownedClient;
@@ -203,11 +213,13 @@ class DesktopSourceUpdater {
   }
 
   /// Constructs an enriched environment with Flutter, Rust (`~/.cargo/bin`),
-  /// Homebrew (`pod`), and UTF-8 locale so GUI-launched builds succeed.
+  /// Homebrew (`pod`), optional persistent `CARGO_TARGET_DIR`, and UTF-8 locale
+  /// so GUI-launched builds succeed and stay warm across updates.
   static Map<String, String> buildEnvironment({
     required String flutterExecutable,
     Map<String, String>? baseEnvironment,
     bool? isWindows,
+    String? cargoTargetDir,
   }) {
     final win = isWindows ?? Platform.isWindows;
     final env = Map<String, String>.from(
@@ -245,7 +257,39 @@ class DesktopSourceUpdater {
       env.putIfAbsent('LANG', () => 'en_US.UTF-8');
       env.putIfAbsent('LC_ALL', () => 'en_US.UTF-8');
     }
+    if (cargoTargetDir != null && cargoTargetDir.trim().isNotEmpty) {
+      env.putIfAbsent('CARGO_TARGET_DIR', () => cargoTargetDir.trim());
+    }
     return env;
+  }
+
+  /// Resolves the persistent cache directory used to keep git checkouts,
+  /// Flutter build outputs, CocoaPods, and Cargo target artifacts warm across
+  /// commit updates.
+  static Directory? resolvePersistentCacheDir({
+    Map<String, String>? environment,
+    bool? isWindows,
+  }) {
+    final env = environment ?? Platform.environment;
+    final win = isWindows ?? Platform.isWindows;
+    if (win) {
+      final localAppData = (env['LOCALAPPDATA'] ?? env['APPDATA'] ?? '').trim();
+      if (localAppData.isEmpty) return null;
+      return Directory(p.join(localAppData, 'mangayomi', 'source_builds'));
+    }
+    final xdgCache = (env['XDG_CACHE_HOME'] ?? '').trim();
+    if (xdgCache.isNotEmpty) {
+      return Directory(p.join(xdgCache, 'mangayomi', 'source_builds'));
+    }
+    final home = (env['HOME'] ?? '').trim();
+    if (home.isEmpty) return null;
+    return Directory(p.join(home, '.cache', 'mangayomi', 'source_builds'));
+  }
+
+  /// Sanitizes `owner/repo` into a filesystem-safe cache folder name.
+  static String repoCacheKey(GitHubRepoSpec repo) {
+    final raw = '${repo.owner}_${repo.repo}'.toLowerCase();
+    return raw.replaceAll(RegExp(r'[^a-z0-9._-]'), '_');
   }
 
   /// Cancels an active download or build process cleanly.
@@ -260,8 +304,9 @@ class DesktopSourceUpdater {
     }
   }
 
-  /// Downloads [commitSha] from [repo], compiles the release desktop bundle,
-  /// and installs + restarts the running application in-place.
+  /// Fetches or downloads [commitSha] from [repo], compiles the release desktop
+  /// bundle (incrementally when persistent git cache is available), and
+  /// installs + restarts the running application in-place.
   Future<DesktopInstallOutcome> updateToCommit({
     required GitHubRepoSpec repo,
     required String commitSha,
@@ -281,10 +326,22 @@ class DesktopSourceUpdater {
       );
     }
 
+    final persistentCache = _useIncrementalGitCache
+        ? (cacheRootDir ??
+              resolvePersistentCacheDir(
+                environment: _environment,
+                isWindows: _isWindows,
+              ))
+        : null;
+    final cargoTargetDir = persistentCache != null
+        ? p.join(persistentCache.path, 'cargo_target')
+        : null;
+
     final env = buildEnvironment(
       flutterExecutable: flutter,
       baseEnvironment: _environment,
       isWindows: _isWindows,
+      cargoTargetDir: cargoTargetDir,
     );
 
     await workDir.create(recursive: true);
@@ -294,61 +351,89 @@ class DesktopSourceUpdater {
     final extractDir = Directory(p.join(workDir.path, 'source'));
 
     var installed = false;
+    var usedPersistentCheckout = false;
     try {
-      onProgress(
-        const SourceUpdateProgress(stage: SourceUpdateStage.downloadingSource),
-      );
-      final archiveUri = repo.sourceArchiveUri(commitSha, zip: _isWindows);
-      await _downloadArchive(
-        uri: archiveUri,
-        destination: archiveFile,
-        onProgress: (received, total) {
-          onProgress(
-            SourceUpdateProgress(
-              stage: SourceUpdateStage.downloadingSource,
-              receivedBytes: received,
-              totalBytes: total,
-            ),
-          );
-        },
-      );
-      _checkCancelled();
+      Directory? projectDir;
 
-      onProgress(
-        const SourceUpdateProgress(stage: SourceUpdateStage.extractingSource),
-      );
-      if (extractDir.existsSync()) {
-        await extractDir.delete(recursive: true);
+      if (persistentCache != null) {
+        onProgress(
+          const SourceUpdateProgress(
+            stage: SourceUpdateStage.downloadingSource,
+          ),
+        );
+        projectDir = await _prepareIncrementalGitCheckout(
+          repo: repo,
+          commitSha: commitSha,
+          cacheRoot: persistentCache,
+          environment: env,
+        );
+        _checkCancelled();
+        if (projectDir != null) {
+          usedPersistentCheckout = true;
+        }
       }
-      await extractDir.create(recursive: true);
-      if (_isWindows) {
-        await DesktopAppUpdater.extractZipSecure(archiveFile, extractDir);
-      } else {
-        final tar = await _runProcess('tar', [
-          '-xzf',
-          archiveFile.path,
-          '-C',
-          extractDir.path,
-        ]);
-        if (tar.exitCode != 0) {
-          throw ProcessException(
-            'tar',
-            ['-xzf', archiveFile.path],
-            '${tar.stderr}'.trim().isEmpty
-                ? 'Failed to extract source archive'
-                : '${tar.stderr}'.trim(),
-            tar.exitCode,
+
+      if (projectDir == null) {
+        onProgress(
+          const SourceUpdateProgress(
+            stage: SourceUpdateStage.downloadingSource,
+          ),
+        );
+        final archiveUri = repo.sourceArchiveUri(commitSha, zip: _isWindows);
+        await _downloadArchive(
+          uri: archiveUri,
+          destination: archiveFile,
+          onProgress: (received, total) {
+            onProgress(
+              SourceUpdateProgress(
+                stage: SourceUpdateStage.downloadingSource,
+                receivedBytes: received,
+                totalBytes: total,
+              ),
+            );
+          },
+        );
+        _checkCancelled();
+
+        onProgress(
+          const SourceUpdateProgress(
+            stage: SourceUpdateStage.extractingSource,
+          ),
+        );
+        if (extractDir.existsSync()) {
+          await extractDir.delete(recursive: true);
+        }
+        await extractDir.create(recursive: true);
+        if (_isWindows) {
+          await DesktopAppUpdater.extractZipSecure(archiveFile, extractDir);
+        } else {
+          final tar = await _runProcess('tar', [
+            '-xzf',
+            archiveFile.path,
+            '-C',
+            extractDir.path,
+          ]);
+          if (tar.exitCode != 0) {
+            throw ProcessException(
+              'tar',
+              ['-xzf', archiveFile.path],
+              '${tar.stderr}'.trim().isEmpty
+                  ? 'Failed to extract source archive'
+                  : '${tar.stderr}'.trim(),
+              tar.exitCode,
+            );
+          }
+        }
+        _checkCancelled();
+
+        projectDir = _findProjectRoot(extractDir);
+        if (projectDir == null) {
+          throw const FileSystemException(
+            'Downloaded archive does not contain a Flutter project (pubspec.yaml)',
           );
         }
       }
-      _checkCancelled();
 
-      final projectDir = _findProjectRoot(extractDir);
-      if (projectDir == null) {
-        throw const FileSystemException(
-          'Downloaded archive does not contain a Flutter project (pubspec.yaml)',
-        );
-      }
       final builtVersion = readPubspecVersion(
         File(p.join(projectDir.path, 'pubspec.yaml')),
       );
@@ -358,10 +443,11 @@ class DesktopSourceUpdater {
           stage: SourceUpdateStage.fetchingDependencies,
         ),
       );
-      await _runPubGetWithRecovery(
+      await _ensureDependencies(
         flutter: flutter,
         projectDir: projectDir,
         environment: env,
+        allowSkipIfUnchanged: usedPersistentCheckout,
       );
       _checkCancelled();
 
@@ -441,17 +527,222 @@ class DesktopSourceUpdater {
       return outcome;
     } finally {
       if (!installed) {
-        // Avoid leaving multi-GB build directories behind after cancel/failure.
+        // Clean up temporary tarball artifacts after cancel/failure, while
+        // preserving persistent incremental git/build caches for the next try.
         try {
           if (archiveFile.existsSync()) await archiveFile.delete();
         } catch (_) {}
-        try {
-          if (extractDir.existsSync()) {
-            await extractDir.delete(recursive: true);
-          }
-        } catch (_) {}
+        if (!usedPersistentCheckout) {
+          try {
+            if (extractDir.existsSync()) {
+              await extractDir.delete(recursive: true);
+            }
+          } catch (_) {}
+        }
       }
     }
+  }
+
+  /// Prepares or incrementally updates a persistent git checkout for [repo] at
+  /// [commitSha], preserving `build/`, `macos/Pods/`, `.dart_tool/`, and Cargo
+  /// caches. Returns `null` if git is unavailable or fetching fails so the
+  /// caller seamlessly falls back to tarball download.
+  Future<Directory?> _prepareIncrementalGitCheckout({
+    required GitHubRepoSpec repo,
+    required String commitSha,
+    required Directory cacheRoot,
+    required Map<String, String> environment,
+  }) async {
+    try {
+      final repoDir = Directory(
+        p.join(cacheRoot.path, 'repos', repoCacheKey(repo)),
+      );
+      await repoDir.create(recursive: true);
+      final gitUrl = 'https://github.com/${repo.owner}/${repo.repo}.git';
+
+      final dotGit = Directory(p.join(repoDir.path, '.git'));
+      if (!dotGit.existsSync()) {
+        final init = await _runProcess('git', const ['init'], workingDirectory: repoDir.path);
+        if (init.exitCode != 0) return null;
+        final addRemote = await _runProcess(
+          'git',
+          ['remote', 'add', 'origin', gitUrl],
+          workingDirectory: repoDir.path,
+        );
+        if (addRemote.exitCode != 0) return null;
+      } else {
+        await _runProcess(
+          'git',
+          ['remote', 'set-url', 'origin', gitUrl],
+          workingDirectory: repoDir.path,
+        );
+      }
+
+      _checkCancelled();
+
+      // Skip network fetch completely if the target commit is already local.
+      final hasCommit = await _runProcess(
+        'git',
+        ['cat-file', '-e', '$commitSha^{commit}'],
+        workingDirectory: repoDir.path,
+      );
+      if (hasCommit.exitCode != 0) {
+        var fetched = false;
+        // GitHub accepts exact full 40-char SHA shallow fetches (only KB delta).
+        if (commitSha.length == 40) {
+          try {
+            await _runBuildCommand(
+              'git',
+              [
+                '-c',
+                'credential.helper=',
+                '-c',
+                'core.askPass=',
+                'fetch',
+                '--depth=1',
+                '--no-tags',
+                'origin',
+                commitSha,
+              ],
+              workingDirectory: repoDir.path,
+              environment: environment,
+            );
+            fetched = true;
+          } catch (_) {
+            if (_cancelled) rethrow;
+            fetched = false;
+          }
+        }
+        if (!fetched) {
+          await _runBuildCommand(
+            'git',
+            [
+              '-c',
+              'credential.helper=',
+              '-c',
+              'core.askPass=',
+              'fetch',
+              '--depth=50',
+              '--no-tags',
+              'origin',
+              repo.branch,
+            ],
+            workingDirectory: repoDir.path,
+            environment: environment,
+          );
+        }
+      }
+
+      _checkCancelled();
+
+      // Verify commit resolves and force-checkout while preserving untracked
+      // build outputs (build/, macos/Pods/, .dart_tool/, rust/target/).
+      final verify = await _runProcess(
+        'git',
+        ['rev-parse', '--verify', '$commitSha^{commit}'],
+        workingDirectory: repoDir.path,
+      );
+      if (verify.exitCode != 0) return null;
+
+      await _runBuildCommand(
+        'git',
+        ['checkout', '--force', '--detach', commitSha],
+        workingDirectory: repoDir.path,
+        environment: environment,
+      );
+
+      if (!File(p.join(repoDir.path, 'pubspec.yaml')).existsSync()) {
+        return null;
+      }
+      return repoDir;
+    } on SourceUpdateCancelledException {
+      rethrow;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _ensureDependencies({
+    required String flutter,
+    required Directory projectDir,
+    required Map<String, String> environment,
+    required bool allowSkipIfUnchanged,
+  }) async {
+    final fingerprintFile = File(
+      p.join(projectDir.path, '.dart_tool', '.mangayomi_pub_fingerprint'),
+    );
+    final packageConfig = File(
+      p.join(projectDir.path, '.dart_tool', 'package_config.json'),
+    );
+    final currentFingerprint = _computePubspecFingerprint(projectDir);
+
+    if (allowSkipIfUnchanged &&
+        currentFingerprint != null &&
+        packageConfig.existsSync() &&
+        fingerprintFile.existsSync()) {
+      try {
+        if (fingerprintFile.readAsStringSync().trim() == currentFingerprint) {
+          return;
+        }
+      } catch (_) {}
+    }
+
+    if (allowSkipIfUnchanged) {
+      // Try offline resolution first (~1s when packages are already cached).
+      try {
+        await _runBuildCommand(
+          flutter,
+          const ['pub', 'get', '--offline'],
+          workingDirectory: projectDir.path,
+          environment: environment,
+        );
+        _savePubspecFingerprint(fingerprintFile, currentFingerprint);
+        return;
+      } catch (_) {
+        if (_cancelled) rethrow;
+      }
+    }
+
+    await _runPubGetWithRecovery(
+      flutter: flutter,
+      projectDir: projectDir,
+      environment: environment,
+    );
+    _savePubspecFingerprint(fingerprintFile, _computePubspecFingerprint(projectDir));
+  }
+
+  static String? _computePubspecFingerprint(Directory projectDir) {
+    try {
+      final pubspec = File(p.join(projectDir.path, 'pubspec.yaml'));
+      if (!pubspec.existsSync()) return null;
+      final lock = File(p.join(projectDir.path, 'pubspec.lock'));
+      final pubBytes = pubspec.readAsBytesSync();
+      final lockBytes = lock.existsSync() ? lock.readAsBytesSync() : const <int>[];
+      return '${pubBytes.length}:${_fnv1a64Hex(pubBytes)}:${lockBytes.length}:${_fnv1a64Hex(lockBytes)}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Deterministic 64-bit FNV-1a digest (stable across process restarts, unlike
+  /// Dart's randomized `String.hashCode`).
+  static String _fnv1a64Hex(List<int> bytes) {
+    const mask32 = 0xffffffff;
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (final b in bytes) {
+      h1 = ((h1 ^ b) * 0x01000193) & mask32;
+      h2 = ((h2 ^ (b + 17)) * 0x85ebca6b) & mask32;
+    }
+    return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  static void _savePubspecFingerprint(File file, String? value) {
+    if (value == null) return;
+    try {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(value);
+    } catch (_) {}
   }
 
   /// Extracts the semantic version (without `+build`) from a `pubspec.yaml`.

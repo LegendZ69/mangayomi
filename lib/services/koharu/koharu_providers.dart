@@ -103,7 +103,7 @@ final koharuAppConfigProvider = FutureProvider<KoharuAppConfigInfo>((
       .readConfigToml(settings.resolvedConfigTomlPath);
 });
 
-/// Reports whether Better Koharu GCP.app is installed and currently running.
+/// Reports whether Better Koharu.app is installed and currently running.
 final koharuAppStatusProvider =
     FutureProvider<({bool installed, bool running})>((ref) async {
       if (!isDesktop) return (installed: false, running: false);
@@ -128,7 +128,7 @@ class _KoharuLifecycleObserver with WidgetsBindingObserver {
 
 /// Scans `<app_support>/projects/*.khr`, merges App Support metadata, watches
 /// disk changes, and runs a lightweight lock probe so opening or closing a
-/// project in Better Koharu GCP updates the `"OPEN"` badge automatically.
+/// project in Better Koharu updates the `"OPEN"` badge automatically.
 class KoharuProjectsNotifier extends AsyncNotifier<List<KoharuProjectInfo>> {
   final List<StreamSubscription<FileSystemEvent>> _watchers = [];
   Timer? _debounce;
@@ -170,7 +170,7 @@ class KoharuProjectsNotifier extends AsyncNotifier<List<KoharuProjectInfo>> {
 
   /// Lightweight probe of SQLite exclusive locks and `.khr` / `.khr-wal` mtimes.
   /// Immediately clears/sets `"OPEN"` badges when a project is closed or opened
-  /// in Better Koharu GCP, without re-parsing untouched `.khr` files.
+  /// in Better Koharu, without re-parsing untouched `.khr` files.
   Future<void> probeLocksNow() async {
     if (!isDesktop || _probingLocks || !ref.mounted) return;
     final current = state.asData?.value;

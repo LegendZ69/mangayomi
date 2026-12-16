@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:mangayomi/models/chapter.dart';
 import 'package:mangayomi/providers/reader_state_provider.dart';
+import 'package:mangayomi/services/koharu/koharu_native_reader_service.dart';
+import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/utils/platform_utils.dart';
 import 'package:mangayomi/utils/chapter_recognition.dart';
 import 'package:mangayomi/modules/reader_common/mixins/chapter_reader_settings_mixin.dart';
 import 'package:mangayomi/modules/reader_common/mixins/chapter_controller_mixin.dart';
@@ -175,7 +180,17 @@ class ReaderController extends _$ReaderController
         : (newIndex + 2) >= pageLength;
     if (isRead || save) {
       void executeSave() {
-        if (chapter.isRead! || incognitoMode) return;
+        if (incognitoMode) return;
+        final isKoharuProject =
+            isDesktop &&
+            (getManga().source == KoharuNativeReaderService.koharuSourceName ||
+                (chapter.archivePath?.toLowerCase().endsWith('.khr') ?? false));
+        if (chapter.isRead! && !isKoharuProject) return;
+        if (chapter.isRead! && isKoharuProject) {
+          // Even if previously completed, keep syncing the active page back to Koharu.
+          unawaited(_syncKoharuLastPage(newIndex));
+          return;
+        }
         List<ChapterPageIndex>? chapterPageIndexs = [];
         for (var chapterPageIndex
             in getIsarSetting().chapterPageIndexList ?? []) {
@@ -228,6 +243,12 @@ class ReaderController extends _$ReaderController
           if (siblings.isNotEmpty) chapterRepository.putAllSync(siblings);
         });
         onSettingsMutated();
+        if (isKoharuProject) {
+          final targetPageIdx = isRead
+              ? (pageLength > 0 ? pageLength - 1 : newIndex)
+              : newIndex;
+          unawaited(_syncKoharuLastPage(targetPageIdx));
+        }
         if (isRead) {
           chapter.updateTrackChapterRead(ref);
           if (ref.read(deleteDownloadAfterReadingStateProvider)) {
@@ -252,6 +273,31 @@ class ReaderController extends _$ReaderController
         Future.microtask(executeSave);
       }
       return;
+    }
+  }
+
+  Future<void> _syncKoharuLastPage(int pageIndex) async {
+    if (!ref.mounted || pageIndex < 0) return;
+    final projectPath = chapter.archivePath ?? chapter.url;
+    if (projectPath == null || !projectPath.toLowerCase().endsWith('.khr')) {
+      return;
+    }
+    try {
+      final settings = await ref.read(koharuSettingsProvider.future);
+      if (!settings.enabled) return;
+      final projects = ref.read(koharuProjectsProvider).asData?.value ?? const [];
+      var proj = projects.where((p) => p.path == projectPath).firstOrNull;
+      proj ??= await ref
+          .read(koharuNativeBridgeProvider)
+          .inspectProject(projectPath);
+      if (pageIndex >= proj.pages.length) return;
+      final pageId = proj.pages[pageIndex].id;
+      if (pageId.isEmpty) return;
+      await ref
+          .read(koharuMetadataReaderProvider)
+          .writeLastPage(settings.resolvedAppSupportDirectory, projectPath, pageId);
+    } catch (_) {
+      // Best-effort sync back to Koharu's last-pages.json.
     }
   }
 }

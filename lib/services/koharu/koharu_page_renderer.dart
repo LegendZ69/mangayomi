@@ -7,7 +7,7 @@ import 'package:mangayomi/services/koharu/koharu_font_loader.dart';
 import 'package:mangayomi/services/koharu/koharu_models.dart';
 
 /// Paints Koharu text layers faithfully onto a Flutter [Canvas] in page-pixel coordinates,
-/// matching Better Koharu GCP (v0.83.5) `koharu-renderer` typography and comic balloon fitting.
+/// matching Better Koharu `koharu-renderer` typography and comic balloon fitting.
 ///
 /// Reused by both:
 /// 1. The live `.khr` Reader page materializer (`KoharuNativeReaderService`), and

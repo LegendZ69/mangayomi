@@ -12,6 +12,7 @@ enum LinuxInstallKind { appImage, deb, rpm, portableZip }
 
 /// Kind of desktop update asset picked for installation.
 enum DesktopAssetKind {
+  macOsTarGz,
   macOsDmg,
   macOsZip,
   macOsPkg,
@@ -92,7 +93,23 @@ UpdateAsset? pickApk(
 }
 
 /// Picks the best macOS update asset from [assets].
+///
+/// Prefers `.app.tar.gz` (fastest native extraction with zero DMG mount
+/// overhead), then `.dmg`, `.zip`, and `.pkg`.
 DesktopAssetSelection? pickMacOsAsset(List<UpdateAsset> assets) {
+  final appTarGz = assets.firstWhereOrNull((a) {
+    final lower = a.fileName.toLowerCase();
+    return lower.endsWith('.app.tar.gz') ||
+        (lower.endsWith('.tar.gz') &&
+            (lower.contains('macos') || lower.contains('darwin')));
+  });
+  if (appTarGz != null) {
+    return DesktopAssetSelection(
+      asset: appTarGz,
+      kind: DesktopAssetKind.macOsTarGz,
+      replacesAndRestarts: true,
+    );
+  }
   final dmg = assets.firstWhereOrNull(
     (a) => a.fileName.toLowerCase().endsWith('.dmg'),
   );
@@ -396,6 +413,11 @@ class DesktopAppUpdater {
     Future<void> Function()? onBeforeExit,
   }) {
     return switch (selection.kind) {
+      DesktopAssetKind.macOsTarGz => _installMacOsTarGz(
+        downloadedFile,
+        workDir: workDir,
+        onBeforeExit: onBeforeExit,
+      ),
       DesktopAssetKind.macOsDmg => _installMacOsDmg(
         downloadedFile,
         workDir: workDir,
@@ -464,17 +486,36 @@ class DesktopAppUpdater {
       if (stagedApp.existsSync()) {
         await stagedApp.delete(recursive: true);
       }
-      final copy = await _runProcess('ditto', [
-        builtBundleDir.path,
-        stagedApp.path,
-      ]);
-      if (copy.exitCode != 0) {
-        throw ProcessException(
-          'ditto',
-          [builtBundleDir.path, stagedApp.path],
-          '${copy.stderr}',
-          copy.exitCode,
-        );
+      // Prefer APFS copy-on-write clone (`cp -cR`) for near-instant staging
+      // with zero extra disk writes; fall back to `ditto` on non-APFS or
+      // cross-volume paths.
+      var cloned = false;
+      try {
+        final cloneRes = await _runProcess('cp', [
+          '-cR',
+          builtBundleDir.path,
+          stagedApp.path,
+        ]);
+        cloned = cloneRes.exitCode == 0 && _looksLikeValidMacApp(stagedApp);
+      } catch (_) {
+        cloned = false;
+      }
+      if (!cloned) {
+        if (stagedApp.existsSync()) {
+          await stagedApp.delete(recursive: true);
+        }
+        final copy = await _runProcess('ditto', [
+          builtBundleDir.path,
+          stagedApp.path,
+        ]);
+        if (copy.exitCode != 0) {
+          throw ProcessException(
+            'ditto',
+            [builtBundleDir.path, stagedApp.path],
+            '${copy.stderr}',
+            copy.exitCode,
+          );
+        }
       }
       if (!_looksLikeValidMacApp(stagedApp)) {
         throw const FileSystemException(
@@ -545,6 +586,52 @@ class DesktopAppUpdater {
     }
 
     throw UnsupportedError('Desktop bundle installation is not supported here');
+  }
+
+  Future<DesktopInstallOutcome> _installMacOsTarGz(
+    File tarGzFile, {
+    required Directory workDir,
+    Future<void> Function()? onBeforeExit,
+  }) async {
+    final targetApp = macOsBundleForExecutable(_executablePath);
+    if (targetApp == null || !_isDirectoryWritable(targetApp.parent)) {
+      return _openWithMacOs(tarGzFile);
+    }
+
+    final extractDir = await Directory(
+      p.join(workDir.path, 'extract'),
+    ).create(recursive: true);
+    final untar = await _runProcess('tar', [
+      '-xzf',
+      tarGzFile.path,
+      '-C',
+      extractDir.path,
+    ]);
+    if (untar.exitCode != 0) {
+      throw ProcessException(
+        'tar',
+        ['-xzf', tarGzFile.path, '-C', extractDir.path],
+        '${untar.stderr}'.trim().isEmpty
+            ? 'Failed to extract macOS update archive'
+            : '${untar.stderr}'.trim(),
+        untar.exitCode,
+      );
+    }
+    var extractedApp = _findAppBundle(extractDir);
+    if (extractedApp == null && _looksLikeValidMacApp(extractDir)) {
+      extractedApp = extractDir;
+    }
+    if (extractedApp == null || !_looksLikeValidMacApp(extractedApp)) {
+      throw const FileSystemException(
+        'No valid .app bundle found inside .tar.gz update archive',
+      );
+    }
+    return _launchMacOsSwapAndRestart(
+      stagedApp: extractedApp,
+      targetApp: targetApp,
+      workDir: workDir,
+      onBeforeExit: onBeforeExit,
+    );
   }
 
   Future<DesktopInstallOutcome> _installMacOsDmg(
@@ -944,23 +1031,38 @@ class DesktopAppUpdater {
     return '''#!/bin/sh
 set -u
 i=0
-while kill -0 $pid 2>/dev/null && [ \$i -lt 150 ]; do
-  sleep 0.2
+while kill -0 $pid 2>/dev/null && [ \$i -lt 600 ]; do
+  sleep 0.05
   i=\$((i + 1))
 done
 rm -rf $backup
-if [ -e $target ]; then
-  mv $target $backup || exit 1
+swapped=0
+if [ -e $target ] && command -v osascript >/dev/null 2>&1; then
+  res=\$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.import("stdio");return \$.renamex_np(a[0],a[1],2)===0?"ok":"err";}' $staged $target 2>/dev/null || true)
+  if [ "\$res" = "ok" ]; then
+    swapped=1
+  fi
 fi
-if mv $staged $target; then
-  rm -rf $backup $cleanup
+if [ "\$swapped" -eq 1 ]; then
+  rm -rf $staged $cleanup
   xattr -dr com.apple.quarantine $target 2>/dev/null || true
+  touch $target 2>/dev/null || true
   open -n $target
 else
-  if [ -e $backup ]; then
-    mv $backup $target || true
+  if [ -e $target ]; then
+    mv $target $backup || exit 1
   fi
-  exit 1
+  if mv $staged $target; then
+    rm -rf $backup $cleanup
+    xattr -dr com.apple.quarantine $target 2>/dev/null || true
+    touch $target 2>/dev/null || true
+    open -n $target
+  else
+    if [ -e $backup ]; then
+      mv $backup $target || true
+    fi
+    exit 1
+  fi
 fi
 ''';
   }

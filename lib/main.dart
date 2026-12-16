@@ -83,7 +83,9 @@ import 'package:mangayomi/modules/more/settings/appearance/providers/app_ui_scal
 import 'package:mangayomi/modules/koharu/koharu_actions.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
 import 'package:mangayomi/services/koharu/koharu_models.dart';
+import 'package:mangayomi/services/koharu/koharu_native_reader_service.dart';
 import 'package:mangayomi/services/koharu/koharu_providers.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/startup_error_hint.dart';
 import 'package:mangayomi/utils/startup_steps.dart';
@@ -904,6 +906,44 @@ class _MyAppState extends ConsumerState<MyApp>
   }
 
   Future<void> _handleKoharuDeepLink(Uri uri) async {
+    final action = uri.pathSegments.isNotEmpty
+        ? uri.pathSegments.first.toLowerCase()
+        : 'locate';
+    final rawName = (uri.queryParameters['name'] ?? '').trim();
+    final rawPath = (uri.queryParameters['path'] ?? '').trim();
+    final pageParam = int.tryParse((uri.queryParameters['page'] ?? '').trim());
+
+    final settings = await ref.read(koharuSettingsProvider.future);
+
+    // Silent background sync when a project is deleted in Better Koharu:
+    // drop matching local-source entries & hidden reader backing rows without
+    // stealing focus.
+    if (action == 'deleted') {
+      if (rawName.isNotEmpty) {
+        await deleteLocalSourceForProjectName(
+          ref: ref,
+          projectName: rawName,
+          settings: settings,
+        );
+      }
+      if (rawPath.isNotEmpty) {
+        try {
+          final readerManga = mangaRepository.findBySourceLinkAndItemType(
+            KoharuNativeReaderService.koharuSourceName,
+            rawPath,
+            ItemType.manga,
+          );
+          if (readerManga != null) {
+            await mangaRepository.removeFromLibrary(readerManga);
+          }
+        } catch (_) {}
+      }
+      try {
+        await ref.read(koharuProjectsProvider.notifier).refresh();
+      } catch (_) {}
+      return;
+    }
+
     final context = navigatorKey.currentContext;
     if (context == null || !context.mounted) return;
     if (!isMobile) {
@@ -913,14 +953,6 @@ class _MyAppState extends ConsumerState<MyApp>
       } catch (_) {}
     }
 
-    final action = uri.pathSegments.isNotEmpty
-        ? uri.pathSegments.first.toLowerCase()
-        : 'locate';
-    final rawName = (uri.queryParameters['name'] ?? '').trim();
-    final rawPath = (uri.queryParameters['path'] ?? '').trim();
-    final pageParam = int.tryParse((uri.queryParameters['page'] ?? '').trim());
-
-    final settings = await ref.read(koharuSettingsProvider.future);
     final native = ref.read(koharuNativeBridgeProvider);
     final matcher = ref.read(koharuMatcherProvider);
 
@@ -941,7 +973,9 @@ class _MyAppState extends ConsumerState<MyApp>
     if (project == null && rawName.isNotEmpty) {
       final listed =
           ref.read(koharuProjectsProvider).asData?.value ??
-          await ref.read(koharuProjectsProvider.future).catchError((_) => const <KoharuProjectInfo>[]);
+          await ref
+              .read(koharuProjectsProvider.future)
+              .catchError((_) => const <KoharuProjectInfo>[]);
       project = matcher.matchProjectByTitle(rawName, listed);
     }
 
@@ -982,6 +1016,12 @@ class _MyAppState extends ConsumerState<MyApp>
 
     if (!context.mounted) return;
     final router = ref.read(routerProvider);
+    final query = rawName.isNotEmpty ? rawName : (project?.name ?? '');
+
+    if (action == 'local') {
+      unawaited(router.push('/localSource', extra: (ItemType.manga, query)));
+      return;
+    }
 
     if (action == 'read') {
       if (project != null) {
@@ -1010,17 +1050,16 @@ class _MyAppState extends ConsumerState<MyApp>
         tone: ShioriToastTone.warning,
         second: 4,
       );
-      unawaited(router.push('/koharu', extra: rawName));
+      unawaited(router.push('/localSource', extra: (ItemType.manga, query)));
       return;
     }
 
-    // Default / `locate`: open linked library manga if matched, else open Koharu Hub filtered to project.
+    // Default / `locate`: open linked library manga if matched, else open Local Source filtered to project.
     if (linkedManga?.id != null) {
       unawaited(router.push('/manga-reader/detail', extra: linkedManga!.id!));
       return;
     }
-    final query = rawName.isNotEmpty ? rawName : (project?.name ?? '');
-    unawaited(router.push('/koharu', extra: query));
+    unawaited(router.push('/localSource', extra: (ItemType.manga, query)));
   }
 
   Future<void> _setupMpvConfig() async {

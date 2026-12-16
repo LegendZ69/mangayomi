@@ -249,6 +249,30 @@ class RouterNotifier extends ChangeNotifier {
       name: "mangaHomeGenre",
       builder: (id) => MangaHomeScreen(source: id.$1!, genre: id.$2),
     ),
+    GoRoute(
+      name: "localSource",
+      path: "/localSource",
+      pageBuilder: (context, state) {
+        ItemType itemType = ItemType.manga;
+        String query = '';
+        final extra = state.extra;
+        if (extra is (ItemType, String?)) {
+          itemType = extra.$1;
+          query = extra.$2 ?? '';
+        } else if (extra is String) {
+          query = extra;
+        }
+        return transitionPage(
+          key: state.pageKey,
+          name: state.name ?? state.path,
+          child: MangaHomeScreen(
+            source: Source(name: "local", lang: "", itemType: itemType),
+            isSearch: query.isNotEmpty,
+            query: query,
+          ),
+        );
+      },
+    ),
     _genericRoute<int>(
       path: "/manga-reader/detail",
       builder: (id) => MangaReaderDetail(mangaId: id),

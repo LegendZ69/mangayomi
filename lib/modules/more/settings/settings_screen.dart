@@ -136,7 +136,7 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 if (isDesktop)
                   ListTileWidget(
-                    title: 'Better Koharu GCP',
+                    title: 'Better Koharu',
                     subtitle:
                         'Configure Koharu project bridge, sync destination, and badges',
                     icon: Symbols.translate_rounded,

@@ -21,6 +21,7 @@ import 'package:mangayomi/providers/l10n_providers.dart';
 import 'package:mangayomi/repositories/chapter_repository.dart';
 import 'package:mangayomi/repositories/download_repository.dart';
 import 'package:mangayomi/repositories/manga_repository.dart';
+import 'package:mangayomi/services/koharu/local_source_bridge.dart';
 import 'package:mangayomi/services/download_manager/next_downloads.dart';
 import 'package:mangayomi/utils/error_toast.dart';
 import 'package:mangayomi/utils/extensions/chapter_extensions.dart';
@@ -74,6 +75,11 @@ void showDeleteMangaDialog({
                         title: itemType != ItemType.anime
                             ? l10n.downloaded_chapters
                             : l10n.downloaded_episodes,
+                        subtitle:
+                            deleteDownloads &&
+                                mangasList.any((m) => m.isLocalArchive ?? false)
+                            ? 'Also deletes matching Better Koharu projects'
+                            : null,
                         value: deleteDownloads,
                         onChanged: busy
                             ? null
@@ -111,6 +117,7 @@ void showDeleteMangaDialog({
                                   listen: false,
                                 );
                                 try {
+                                  final lockedKoharuNames = <String>[];
                                   // Downloaded Chapters first: for local archives,
                                   // deleteImport reads manga.chapters before
                                   // removeFromLibrary wipes the Isar records.
@@ -122,6 +129,16 @@ void showDeleteMangaDialog({
                                         // remove all Isar records, mirroring a full library removal.
                                         final mangaDirectory =
                                             await deleteImport(manga, "");
+                                        final koharuRes =
+                                            await deleteMatchingKoharuProjectForLocalManga(
+                                              container: container,
+                                              manga: manga,
+                                            );
+                                        if (koharuRes.koharuWasLocked) {
+                                          lockedKoharuNames.add(
+                                            manga.name ?? 'Local manga',
+                                          );
+                                        }
                                         await mangaRepository.removeFromLibrary(
                                           manga,
                                         );
@@ -166,6 +183,14 @@ void showDeleteMangaDialog({
                                     (manga) => manga.isLocalArchive ?? false,
                                   )) {
                                     await sweepImportedCopies();
+                                  }
+                                  if (lockedKoharuNames.isNotEmpty) {
+                                    final names = lockedKoharuNames.join(', ');
+                                    botToast(
+                                      'Local files deleted, but matching Better Koharu project is currently open ($names). Close it in Koharu to delete.',
+                                      tone: ShioriToastTone.warning,
+                                      second: 5,
+                                    );
                                   }
                                 } finally {
                                   // Also when a step above threw: some of the
@@ -264,7 +289,6 @@ Future<void> downloadUnreadOfSelection({
 /// Deletes the physical archive files (zip/cbz/mp4/epub) for a local-archive
 /// manga from disk. Returns the parent directory path so the caller can clean
 /// up the now-empty folder afterwards.
-@visibleForTesting
 Future<String> deleteImport(Manga manga, String mangaDirectory) async {
   final localFolders = await getAllLocalFolders();
   final seriesPath = localVirtualPathFromStoredPath(manga.link, localFolders);

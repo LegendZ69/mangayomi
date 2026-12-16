@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
-/// Discovers and dynamically registers fonts downloaded by Better Koharu GCP
+/// Discovers and dynamically registers fonts downloaded by Better Koharu
 /// (from its HuggingFace `mayocream/fonts` cache) into Flutter's [FontLoader].
 ///
 /// Koharu downloads comic fonts like `CCWildWords Regular.otf` into its own
